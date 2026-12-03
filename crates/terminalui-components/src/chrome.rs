@@ -7,14 +7,14 @@
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Color;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use terminalui_animations::lerp_color;
 use terminalui_core::theme::Theme;
 
 /// Border glyph set. Terminals cannot express arbitrary border shapes, so
 /// the radius is expressed through the rounded set instead.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum BorderSet {
@@ -68,7 +68,7 @@ impl BorderSet {
 /// Corner radius; in a terminal, rounded corners are the only radius that
 /// exists. With `Radius::Small` the corners render rounded even when the
 /// set is `Plain`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Radius {
@@ -82,7 +82,8 @@ pub enum Radius {
 /// A two-color gradient. `angle` is in degrees, clockwise: `0°` left to
 /// right, `90°` top to bottom, `180°` right to left, `270°` bottom to top;
 /// any diagonal in between works the same way.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Gradient {
     /// Color at one end of the gradient axis.
     pub start: Color,
@@ -128,7 +129,8 @@ impl Gradient {
 /// Border of a box: glyph set, color, radius. `color: None` falls back to
 /// `theme.border`. A gradient on the border (if any) overrides `color` per
 /// cell.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Border {
     /// Glyph set to paint the border with.
     pub set: BorderSet,
@@ -139,7 +141,8 @@ pub struct Border {
 }
 
 /// Interior spacing in cells.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Padding {
     /// Cells of padding on the left and right.
     pub horizontal: u16,
@@ -149,7 +152,8 @@ pub struct Padding {
 
 /// Fill, border and padding of a box. Default is "no chrome": transparent,
 /// nothing drawn.
-#[derive(Debug, Clone, PartialEq, Default, Serialize)]
+#[derive(Debug, Clone, PartialEq, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Chrome {
     /// Border of the box. `None` = no border, only fill.
     pub border: Option<Border>,

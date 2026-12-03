@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::any::Any;
 
 use terminalui_core::input::InputEvent;
@@ -13,10 +13,9 @@ use terminalui_core::{node, Context, Node, Outcome, Text, View};
 use super::floating::{FloatingBox, FloatingPosition};
 
 /// Public state of the tooltip: area and visibility.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct TooltipState {
-    /// Last rendered area, set during render.
-    pub area: Rect,
     /// Whether the tooltip is visible.
     pub visible: bool,
 }
@@ -25,7 +24,8 @@ pub struct TooltipState {
 /// hovered view. The content is composed: pass arbitrary views to
 /// [`Tooltip::with_children`]. The host decides what the hint says and when
 /// it shows. Tooltips are display-only.
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Tooltip {
     /// Public state: area and visibility.
     pub state: TooltipState,
@@ -44,10 +44,7 @@ impl Tooltip {
     /// Compose a tooltip from arbitrary views.
     pub fn with_children(children: Vec<Node>, x: u16, y: u16) -> Self {
         Self {
-            state: TooltipState {
-                area: Rect::new(0, 0, 0, 0),
-                visible: true,
-            },
+            state: TooltipState { visible: true },
             floating: FloatingBox::new(children)
                 .with_position(FloatingPosition::Coordinates { x, y }),
         }
@@ -86,6 +83,8 @@ impl Tooltip {
     }
 }
 
+terminalui_core::view_kind!(Tooltip => "tooltip");
+
 impl View for Tooltip {
     fn as_any(&mut self) -> &mut dyn Any {
         self
@@ -93,10 +92,6 @@ impl View for Tooltip {
 
     fn as_any_ref(&self) -> &dyn Any {
         self
-    }
-
-    fn kind(&self) -> &'static str {
-        "tooltip"
     }
 
     fn outline(&self) -> Option<String> {
@@ -120,7 +115,6 @@ impl View for Tooltip {
     }
 
     fn render(&mut self, area: Rect, buf: &mut Buffer, cx: &mut Context, theme: &Theme) {
-        self.state.area = area;
         if !self.state.visible {
             return;
         }

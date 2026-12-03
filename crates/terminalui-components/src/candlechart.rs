@@ -2,8 +2,8 @@
 use crossterm::event::{KeyCode, KeyEventKind, MouseEventKind};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Style};
-use serde::{Serialize, Serializer};
+use ratatui::style::Style;
+use serde::{Deserialize, Serialize};
 use std::any::Any;
 use terminalui_core::input::InputEvent;
 use terminalui_core::outline::quoted;
@@ -47,13 +47,10 @@ fn caption_width(children: &[Node]) -> u16 {
     measured + 2 * (children.len() as u16) + 2
 }
 
-/// Public state of the chart: area, focus, scroll and zoom.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+/// Public state of the chart: area, scroll and zoom.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct ChartState {
-    /// Last rendered area, set during render.
-    pub area: Rect,
-    /// Whether the chart would hold focus by the tree. Charts are display-only.
-    pub focused: bool,
     /// Candles scrolled back from the live edge. Zero = following the live candle.
     pub scroll_back: usize,
     /// Horizontal zoom multiplier on the candle cell width. 1.0 = default 2 cells per candle.
@@ -63,7 +60,8 @@ pub struct ChartState {
 }
 
 /// One OHLC candle plus its volume.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Candle {
     /// Opening price.
     pub open: f64,
@@ -94,43 +92,57 @@ impl Candle {
     }
 }
 
-/// Per-instance overrides for a candle chart. Defaults match the theme.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-pub struct CandleChartStyle {
-    /// Bullish candle color. Defaults to `theme.success`.
-    pub up: Option<Color>,
-    /// Bearish candle color. Defaults to `theme.destructive`.
-    pub down: Option<Color>,
-    /// Grid and axis glyph color. Defaults to `theme.muted`.
-    pub grid: Option<Color>,
-    /// Axis label color. Defaults to `theme.muted`.
-    pub label: Option<Color>,
-    /// Live price line color. Defaults to `theme.accent`.
-    pub live: Option<Color>,
-    /// History scrollbar drawn on the right edge of the plot when history
-    /// exceeds the visible window (or always, if [`ScrollbarVisibility::Always`]).
-    /// `None` (default) draws none.
-    pub scrollbar: Option<ScrollbarStyle>,
+/// Source of candle labels, kept as data so the chart round-trips through
+/// JSON. A closure could not be restored from a serialized tree.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub enum CandleLabel {
+    /// A template where `{index}` is replaced by the absolute candle index,
+    /// e.g. `"{index}h"` or `"t{index}"`.
+    Template(String),
+    /// One label per absolute index. Indices past the end fall back to
+    /// `candle N`, so a stale host label list never panics.
+    Values(Vec<String>),
 }
 
-/// Closures are not serializable; the label source is reported by presence.
-fn serialize_x_label<S>(
-    label: &Option<Box<dyn Fn(usize) -> String>>,
-    serializer: S,
-) -> Result<S::Ok, S::Error>
-where
-    S: Serializer,
-{
-    serializer.serialize_bool(label.is_some())
+impl CandleLabel {
+    /// The label for an absolute candle index.
+    #[must_use]
+    pub fn render(&self, index: usize) -> String {
+        match self {
+            Self::Template(template) => template.replace("{index}", &index.to_string()),
+            Self::Values(labels) => labels
+                .get(index)
+                .cloned()
+                .unwrap_or_else(|| format!("candle {}", index + 1)),
+        }
+    }
+}
+
+impl From<&str> for CandleLabel {
+    fn from(template: &str) -> Self {
+        Self::Template(template.to_owned())
+    }
+}
+
+impl From<String> for CandleLabel {
+    fn from(template: String) -> Self {
+        Self::Template(template)
+    }
+}
+
+impl From<Vec<String>> for CandleLabel {
+    fn from(labels: Vec<String>) -> Self {
+        Self::Values(labels)
+    }
 }
 
 /// A candlestick chart with volume bars, scrollback and zoom.
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct CandleChart {
-    /// Public state: area, focus, scroll and zoom.
+    /// Public state: area, scroll and zoom.
     pub state: ChartState,
-    /// Per-instance overrides; defaults match the theme.
-    pub style: CandleChartStyle,
     /// How the chart paints itself (Native, Blocks, Ascii, …).
     pub presentation: RenderStyle,
     /// Caption row (symbol, interval, live badge, ...), composed by the host.
@@ -140,10 +152,9 @@ pub struct CandleChart {
     pub tuning: StyleTuning,
     /// Injected by the host: label for a candle's absolute index (axis tick
     /// every 10 candles). When unset the axis stays unlabeled.
-    #[serde(serialize_with = "serialize_x_label")]
-    x_label: Option<Box<dyn Fn(usize) -> String>>,
-    #[serde(skip)]
-    hover_label: Option<Box<dyn Fn(usize) -> String>>,
+    x_label: Option<CandleLabel>,
+    /// Full label used by the pointer readout. Falls back to `x_label`.
+    hover_label: Option<CandleLabel>,
     series: Vec<Candle>,
     hover_plot: Rect,
     visible_range: (usize, usize),
@@ -156,13 +167,10 @@ impl CandleChart {
     pub fn new() -> Self {
         Self {
             state: ChartState {
-                area: Rect::new(0, 0, 0, 0),
-                focused: false,
                 scroll_back: 0,
                 x_zoom: 1.0,
                 y_zoom: 1.0,
             },
-            style: CandleChartStyle::default(),
             presentation: RenderStyle::default(),
             tuning: StyleTuning::default(),
             children: Vec::new(),
@@ -174,12 +182,6 @@ impl CandleChart {
             hovered: None,
             pointer_origin: (0, 0),
         }
-    }
-
-    /// Builder shorthand: replace the style.
-    pub fn with_style(mut self, style: CandleChartStyle) -> Self {
-        self.style = style;
-        self
     }
 
     /// Builder shorthand: pick the presentation.
@@ -200,21 +202,28 @@ impl CandleChart {
         self
     }
 
-    /// Builder shorthand: set the injected x-axis label source (absolute candle index to label).
-    pub fn with_x_label(mut self, label: impl Fn(usize) -> String + 'static) -> Self {
+    /// Builder shorthand: set the injected x-axis label source.
+    ///
+    /// Accepts a template with `{index}` or a `Vec<String>` of labels.
+    pub fn with_x_label(mut self, label: impl Into<CandleLabel>) -> Self {
         self.set_x_label(label);
         self
     }
 
-    /// Sets or replaces the injected x-axis label source (absolute candle
-    /// index → label). Used for axis ticks every 10 candles.
-    pub fn set_x_label(&mut self, label: impl Fn(usize) -> String + 'static) {
-        self.x_label = Some(Box::new(label));
+    /// Sets or replaces the injected x-axis label source, used for axis
+    /// ticks every 10 candles.
+    pub fn set_x_label(&mut self, label: impl Into<CandleLabel>) {
+        self.x_label = Some(label.into());
     }
 
     /// Sets the full label used by the pointer readout, independently of compact axis labels.
-    pub fn set_x_hover_label(&mut self, label: impl Fn(usize) -> String + 'static) {
-        self.hover_label = Some(Box::new(label));
+    pub fn set_x_hover_label(&mut self, label: impl Into<CandleLabel>) {
+        self.hover_label = Some(label.into());
+    }
+
+    /// Clears the injected x-axis label source.
+    pub fn clear_x_label(&mut self) {
+        self.x_label = None;
     }
 
     /// Sets the screen origin of this chart when it is rendered into an
@@ -317,6 +326,9 @@ impl Default for CandleChart {
     }
 }
 
+terminalui_core::view_kind!(CandleChart => "candle_chart");
+terminalui_core::impl_style_capabilities!(CandleChart: Surface, Text, Scroll);
+
 impl View for CandleChart {
     fn as_any(&mut self) -> &mut dyn Any {
         self
@@ -324,10 +336,6 @@ impl View for CandleChart {
 
     fn as_any_ref(&self) -> &dyn Any {
         self
-    }
-
-    fn kind(&self) -> &'static str {
-        "candle_chart"
     }
 
     fn outline(&self) -> Option<String> {
@@ -349,8 +357,7 @@ impl View for CandleChart {
     }
 
     fn render(&mut self, area: Rect, buf: &mut Buffer, cx: &mut Context, theme: &Theme) {
-        self.state.area = area;
-        self.state.focused = cx.is_focused();
+        let _focused = cx.is_focused();
         self.hover_plot = Rect::default();
         buf.set_style(area, Style::default().bg(theme.background));
         let caption_height = u16::from(!self.children.is_empty());
@@ -375,11 +382,47 @@ impl View for CandleChart {
         if area.width < 12 || area.height < 6 {
             return;
         }
-        let up = self.style.up.unwrap_or(theme.success);
-        let down = self.style.down.unwrap_or(theme.destructive);
-        let grid_color = self.style.grid.unwrap_or(theme.muted);
-        let label_color = self.style.label.unwrap_or(theme.muted);
-        let live_color = self.style.live.unwrap_or(theme.accent);
+        let rules = cx.resolved_styles();
+        let up = rules
+            .iter()
+            .rev()
+            .find_map(|style| match style {
+                terminalui_core::Style::Up(color) => Some(color.resolve(theme)),
+                _ => None,
+            })
+            .unwrap_or(theme.success);
+        let down = rules
+            .iter()
+            .rev()
+            .find_map(|style| match style {
+                terminalui_core::Style::Down(color) => Some(color.resolve(theme)),
+                _ => None,
+            })
+            .unwrap_or(theme.destructive);
+        let grid_color = rules
+            .iter()
+            .rev()
+            .find_map(|style| match style {
+                terminalui_core::Style::Grid(color) => Some(color.resolve(theme)),
+                _ => None,
+            })
+            .unwrap_or(theme.muted);
+        let label_color = rules
+            .iter()
+            .rev()
+            .find_map(|style| match style {
+                terminalui_core::Style::Label(color) => Some(color.resolve(theme)),
+                _ => None,
+            })
+            .unwrap_or(theme.muted);
+        let live_color = rules
+            .iter()
+            .rev()
+            .find_map(|style| match style {
+                terminalui_core::Style::Live(color) => Some(color.resolve(theme)),
+                _ => None,
+            })
+            .unwrap_or(theme.accent);
         let pres = self.presentation.resolve(NATIVE);
 
         let total = self.series.len();
@@ -389,16 +432,19 @@ impl View for CandleChart {
         // configured and there is something to indicate.
         let full_plot_width = area.width.saturating_sub(11).max(1);
         let base_visible = (full_plot_width / cell_width).max(1) as usize;
-        let want_rail = self
-            .style
-            .scrollbar
+        let scrollbar = rules.iter().rev().find_map(|style| match style {
+            terminalui_core::Style::Scrollbar(styles) => {
+                Some(ScrollbarStyle::from_styles(styles, theme))
+            }
+            _ => None,
+        });
+        let want_rail = scrollbar
             .as_ref()
-            .map(|scrollbar| match scrollbar.visible {
+            .is_some_and(|scrollbar| match scrollbar.visible {
                 ScrollbarVisibility::Never => false,
                 ScrollbarVisibility::Always => true,
                 ScrollbarVisibility::Auto => total > base_visible,
-            })
-            .unwrap_or(false);
+            });
         let plot_width = area
             .width
             .saturating_sub(if want_rail { 12 } else { 11 })
@@ -543,7 +589,7 @@ impl View for CandleChart {
                 buf.set_stringn(
                     x,
                     axis_y,
-                    x_label(index),
+                    x_label.render(index),
                     5,
                     Style::default().fg(label_color),
                 );
@@ -594,7 +640,7 @@ impl View for CandleChart {
 
         // History scrollbar, one cell wide, riding on the right edge.
         if want_rail {
-            let scrollbar = self.style.scrollbar.clone().unwrap_or_default();
+            let scrollbar = scrollbar.unwrap_or_default();
             let rail_height = plot_bottom.saturating_sub(plot_top).saturating_add(1);
             let scroll = Scroll::scaled(rail_height as usize, start, visible_count, total);
             let rail = Rect::new(
@@ -669,7 +715,7 @@ impl View for CandleChart {
                 mouse.kind,
                 MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
             ) {
-                let area = self.state.area;
+                let area = cx.area();
                 let inside = mouse.row >= area.y
                     && mouse.row < area.y.saturating_add(area.height)
                     && mouse.column >= area.x
@@ -696,7 +742,7 @@ impl View for CandleChart {
             }
         }
         let focused = cx.is_focused();
-        self.state.focused = focused;
+        let _focused = focused;
         if !focused {
             return Outcome::Ignored;
         }

@@ -1,12 +1,15 @@
 //! Host-driven control of components that usually receive focus from the tree.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
 
 use terminalui_components::autocomplete::Autocomplete;
+use terminalui_components::badge::Badge;
 use terminalui_components::form::{Form, FormField};
 use terminalui_components::tabs::Tabs;
 use terminalui_components::treeview::{TreeNode, TreeView};
-use terminalui_core::{node, Outcome, View};
+use terminalui_core::{node, Outcome, Theme, Tree, View};
 
 fn key(code: KeyCode) -> KeyEvent {
     KeyEvent::new(code, KeyModifiers::NONE)
@@ -34,6 +37,22 @@ fn autocomplete_can_be_driven_by_the_host() {
 }
 
 #[test]
+fn treeview_renders_a_composed_view_as_a_label() {
+    let tree_view = TreeView::new(vec![TreeNode::leaf_view(node(
+        "badge",
+        Badge::new("custom"),
+    ))]);
+    let mut tree = Tree::new(node("tree", tree_view));
+    let area = Rect::new(0, 0, 24, 1);
+    let mut buffer = Buffer::empty(area);
+    tree.render(area, &mut buffer, &Theme::default());
+    let row = (area.x..area.x + area.width)
+        .map(|x| buffer[(x, area.y)].symbol())
+        .collect::<String>();
+    assert!(row.contains("custom"), "{row}");
+}
+
+#[test]
 fn treeview_exposes_visible_rows_and_can_be_driven_by_the_host() {
     let branch = TreeNode::branch(
         "openrouter",
@@ -49,7 +68,10 @@ fn treeview_exposes_visible_rows_and_can_be_driven_by_the_host() {
         vec!["openrouter", "ollama"]
     );
 
-    assert_eq!(tree.handle_key(&key(KeyCode::Right)), Outcome::Consumed);
+    assert_eq!(
+        tree.handle_key(&key(KeyCode::Right), Rect::new(0, 0, 10, 4)),
+        Outcome::Consumed
+    );
     assert_eq!(
         tree.rows()
             .iter()
@@ -58,13 +80,22 @@ fn treeview_exposes_visible_rows_and_can_be_driven_by_the_host() {
         vec!["openrouter", "one", "two", "ollama"]
     );
 
-    assert_eq!(tree.handle_key(&key(KeyCode::Down)), Outcome::Consumed);
+    assert_eq!(
+        tree.handle_key(&key(KeyCode::Down), Rect::new(0, 0, 10, 4)),
+        Outcome::Consumed
+    );
     assert_eq!(tree.selected_row().map(|row| row.label), Some("one".into()));
-    assert_eq!(tree.handle_key(&key(KeyCode::Down)), Outcome::Consumed);
+    assert_eq!(
+        tree.handle_key(&key(KeyCode::Down), Rect::new(0, 0, 10, 4)),
+        Outcome::Consumed
+    );
     assert_eq!(tree.selected_row().map(|row| row.label), Some("two".into()));
 
-    tree.set_cursor(0);
-    assert_eq!(tree.toggle_selected(), Outcome::Consumed);
+    tree.set_cursor(0, Rect::new(0, 0, 10, 4));
+    assert_eq!(
+        tree.toggle_selected(Rect::new(0, 0, 10, 4)),
+        Outcome::Consumed
+    );
     assert_eq!(tree.rows().len(), 2);
 }
 

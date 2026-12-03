@@ -7,7 +7,7 @@
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::any::Any;
 
 use crate::context::Context;
@@ -18,10 +18,46 @@ use crate::theme::Theme;
 use crate::view::View;
 
 /// A stack of pages, one visible at a time.
-#[derive(Serialize)]
+///
+/// `children` round-trips through JSON like any other field; the loaded
+/// `visible` index must address one of them, which
+/// [`Pane::try_from`]-style validation in [`View::from_json_value`] enforces
+/// during decode.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields, try_from = "PaneWire")]
 pub struct Pane {
     children: Vec<Node>,
     visible: usize,
+}
+
+/// Wire form of [`Pane`]; decoding it validates the visible index.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PaneWire {
+    children: Vec<Node>,
+    visible: usize,
+}
+
+impl TryFrom<PaneWire> for Pane {
+    type Error = String;
+
+    fn try_from(wire: PaneWire) -> Result<Self, Self::Error> {
+        let in_range = if wire.children.is_empty() {
+            wire.visible == 0
+        } else {
+            wire.visible < wire.children.len()
+        };
+        if !in_range {
+            return Err(format!(
+                "visible index {} is outside {} pane children",
+                wire.visible,
+                wire.children.len()
+            ));
+        }
+        let mut pane = Self::new(wire.children);
+        pane.set_visible(wire.visible);
+        Ok(pane)
+    }
 }
 
 impl Pane {
@@ -63,6 +99,8 @@ impl Pane {
     }
 }
 
+crate::view_kind!(Pane => "pane");
+
 impl View for Pane {
     fn as_any(&mut self) -> &mut dyn Any {
         self
@@ -70,10 +108,6 @@ impl View for Pane {
 
     fn as_any_ref(&self) -> &dyn Any {
         self
-    }
-
-    fn kind(&self) -> &'static str {
-        "pane"
     }
 
     fn children(&self) -> &[Node] {
@@ -98,7 +132,7 @@ impl View for Pane {
             );
         }
         if let Some(child) = self.visible_child_mut() {
-            child.view.render(area, buf, cx, theme);
+            child.render(area, buf, cx, theme);
         }
     }
 

@@ -4,7 +4,7 @@
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::any::Any;
 
 use terminalui_core::input::InputEvent;
@@ -14,7 +14,7 @@ use terminalui_core::{Context, Outcome, View};
 
 /// Meaning of the delta arrow: is the direction good (`Positive`, success
 /// color) or bad (`Negative`, destructive color), or neither (`Neutral`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum StatTone {
@@ -28,7 +28,8 @@ pub enum StatTone {
 }
 
 /// A delta chip: text plus its tone.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct StatDelta {
     /// Delta text, e.g. `+2 services`.
     pub text: String,
@@ -37,30 +38,14 @@ pub struct StatDelta {
 }
 
 /// Public state of the tile: the last rendered area.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct StatState {
-    /// Last rendered area, set during render.
-    pub area: Rect,
-}
-
-/// Per-instance overrides for a stat tile. Defaults match the theme.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-pub struct StatStyle {
-    /// Label color. Defaults to `theme.muted`.
-    pub label: Option<Color>,
-    /// Value color. Defaults to `theme.foreground`.
-    pub value: Option<Color>,
-    /// Delta text color when positive. Defaults to `theme.success`.
-    pub positive: Option<Color>,
-    /// Delta text color when negative. Defaults to `theme.destructive`.
-    pub negative: Option<Color>,
-    /// Delta text color when neutral. Defaults to `theme.muted`.
-    pub neutral: Option<Color>,
-}
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct StatState {}
 
 /// A stat tile: a small muted label above a bold value, with an optional
 /// delta arrow and text to the right of the value.
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Stat {
     /// The muted caption above the value.
     pub label: String,
@@ -70,8 +55,6 @@ pub struct Stat {
     pub delta: Option<StatDelta>,
     /// Public state: the last rendered area.
     pub state: StatState,
-    /// Per-instance overrides; defaults match the theme.
-    pub style: StatStyle,
 }
 
 impl Stat {
@@ -81,10 +64,7 @@ impl Stat {
             label: label.into(),
             value: value.into(),
             delta: None,
-            state: StatState {
-                area: Rect::new(0, 0, 0, 0),
-            },
-            style: StatStyle::default(),
+            state: StatState {},
         }
     }
 
@@ -96,13 +76,10 @@ impl Stat {
         });
         self
     }
-
-    /// Builder shorthand: replace the style.
-    pub fn with_style(mut self, style: StatStyle) -> Self {
-        self.style = style;
-        self
-    }
 }
+
+terminalui_core::view_kind!(Stat => "stat");
+terminalui_core::impl_style_capabilities!(Stat: Surface, Text);
 
 impl View for Stat {
     fn as_any(&mut self) -> &mut dyn Any {
@@ -111,10 +88,6 @@ impl View for Stat {
 
     fn as_any_ref(&self) -> &dyn Any {
         self
-    }
-
-    fn kind(&self) -> &'static str {
-        "stat"
     }
 
     fn outline(&self) -> Option<String> {
@@ -132,13 +105,41 @@ impl View for Stat {
         Some((label.max(width) as u16, 2))
     }
 
-    fn render(&mut self, area: Rect, buf: &mut Buffer, _cx: &mut Context, theme: &Theme) {
-        self.state.area = area;
+    fn render(&mut self, area: Rect, buf: &mut Buffer, cx: &mut Context, theme: &Theme) {
         if area.width == 0 || area.height == 0 {
             return;
         }
-        let label_color = self.style.label.unwrap_or(theme.muted);
-        let value_color = self.style.value.unwrap_or(theme.foreground);
+        let rules = cx.resolved_styles();
+        let style_color =
+            |select: fn(&terminalui_core::Style) -> Option<&terminalui_core::StyleColor>,
+             fallback: Color| {
+                rules
+                    .iter()
+                    .rev()
+                    .find_map(|rule| select(rule))
+                    .map(|color| color.resolve(theme))
+                    .unwrap_or(fallback)
+            };
+        let label_color = style_color(
+            |rule| {
+                if let terminalui_core::Style::Label(color) = rule {
+                    Some(color)
+                } else {
+                    None
+                }
+            },
+            theme.muted,
+        );
+        let value_color = style_color(
+            |rule| {
+                if let terminalui_core::Style::Value(color) = rule {
+                    Some(color)
+                } else {
+                    None
+                }
+            },
+            theme.foreground,
+        );
         buf.set_stringn(
             area.x,
             area.y,
@@ -162,9 +163,45 @@ impl View for Stat {
         );
         if let Some(delta) = &self.delta {
             let (arrow, color) = match delta.tone {
-                StatTone::Positive => ("▲", self.style.positive.unwrap_or(theme.success)),
-                StatTone::Negative => ("▼", self.style.negative.unwrap_or(theme.destructive)),
-                StatTone::Neutral => ("•", self.style.neutral.unwrap_or(theme.muted)),
+                StatTone::Positive => (
+                    "▲",
+                    style_color(
+                        |rule| {
+                            if let terminalui_core::Style::Positive(color) = rule {
+                                Some(color)
+                            } else {
+                                None
+                            }
+                        },
+                        theme.success,
+                    ),
+                ),
+                StatTone::Negative => (
+                    "▼",
+                    style_color(
+                        |rule| {
+                            if let terminalui_core::Style::Negative(color) = rule {
+                                Some(color)
+                            } else {
+                                None
+                            }
+                        },
+                        theme.destructive,
+                    ),
+                ),
+                StatTone::Neutral => (
+                    "•",
+                    style_color(
+                        |rule| {
+                            if let terminalui_core::Style::Neutral(color) = rule {
+                                Some(color)
+                            } else {
+                                None
+                            }
+                        },
+                        theme.muted,
+                    ),
+                ),
             };
             let text_len = delta.text.chars().count();
             let value_len = self.value.chars().count() as u16;

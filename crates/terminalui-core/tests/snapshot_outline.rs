@@ -5,17 +5,21 @@ use std::any::Any;
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use terminalui_core::input::InputEvent;
 use terminalui_core::theme::Theme;
 use terminalui_core::{node, Context, Outcome, Spacer, Stack, Text, Tree, View};
 
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct Focusable;
 
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct Stateless;
+
+terminalui_core::view_kind!(Focusable => "focusable");
 
 impl View for Focusable {
     fn as_any(&mut self) -> &mut dyn Any {
@@ -24,10 +28,6 @@ impl View for Focusable {
 
     fn as_any_ref(&self) -> &dyn Any {
         self
-    }
-
-    fn kind(&self) -> &'static str {
-        "focusable"
     }
 
     fn render(&mut self, _area: Rect, _buf: &mut Buffer, _cx: &mut Context, _theme: &Theme) {}
@@ -41,6 +41,8 @@ impl View for Focusable {
     }
 }
 
+terminalui_core::view_kind!(Stateless => "panel");
+
 impl View for Stateless {
     fn as_any(&mut self) -> &mut dyn Any {
         self
@@ -48,10 +50,6 @@ impl View for Stateless {
 
     fn as_any_ref(&self) -> &dyn Any {
         self
-    }
-
-    fn kind(&self) -> &'static str {
-        "panel"
     }
 
     fn render(&mut self, _area: Rect, _buf: &mut Buffer, _cx: &mut Context, _theme: &Theme) {}

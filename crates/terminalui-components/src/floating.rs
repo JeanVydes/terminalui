@@ -1,8 +1,7 @@
 //! FloatingBox: an anchored floating box that composites arbitrary children.
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::Color;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::any::Any;
 
 use terminalui_core::input::InputEvent;
@@ -13,12 +12,66 @@ use terminalui_core::{node, Context, Node, Outcome, Text, TextStyle, View};
 use super::chrome::{draw_box, Chrome};
 use super::layout::column;
 
-/// Screen position for a floating box.
+/// Resolve the box chrome from the inherited style rules, falling back to
+/// the historical filled surface.
+pub(crate) fn floating_chrome(cx: &Context, theme: &Theme) -> Chrome {
+    let rules = cx.resolved_styles();
+    let mut chrome = Chrome::filled(theme.secondary);
+    for rule in rules {
+        match rule {
+            terminalui_core::Style::Background(color) => {
+                chrome.background = Some(color.resolve(theme));
+            }
+            terminalui_core::Style::Border {
+                color,
+                kind,
+                radius,
+            } => {
+                chrome.border = match kind {
+                    terminalui_core::BorderKind::None => None,
+                    _ => Some(super::chrome::Border {
+                        set: match kind {
+                            terminalui_core::BorderKind::Rounded => {
+                                super::chrome::BorderSet::Rounded
+                            }
+                            terminalui_core::BorderKind::Double => super::chrome::BorderSet::Double,
+                            terminalui_core::BorderKind::Thick => super::chrome::BorderSet::Thick,
+                            _ => super::chrome::BorderSet::Plain,
+                        },
+                        color: color.as_ref().map(|color| color.resolve(theme)),
+                        radius: match radius {
+                            terminalui_core::CornerRadius::None => super::chrome::Radius::None,
+                            _ => super::chrome::Radius::Small,
+                        },
+                    }),
+                };
+            }
+            terminalui_core::Style::Radius(radius) => {
+                chrome.radius = match radius {
+                    terminalui_core::CornerRadius::None => super::chrome::Radius::None,
+                    _ => super::chrome::Radius::Small,
+                };
+            }
+            terminalui_core::Style::Padding {
+                horizontal,
+                vertical,
+            } => {
+                chrome.padding = super::chrome::Padding {
+                    horizontal: (*horizontal).clamp(0, u16::MAX as i64) as u16,
+                    vertical: (*vertical).clamp(0, u16::MAX as i64) as u16,
+                };
+            }
+            _ => {}
+        }
+    }
+    chrome
+}
+
 ///
 /// One of the nine anchors, or free `Coordinates` clamped to keep the box
 /// inside its area. The box never owns meaning; the host decides what goes
 /// inside and how it is animated (e.g. the `terminalui_animations::Effect` type).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum FloatingPosition {
@@ -51,38 +104,19 @@ pub enum FloatingPosition {
 }
 
 /// Public state of the box: the last rendered area.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct FloatingState {
-    /// Last rendered area, set during render.
-    pub area: Rect,
-}
-
-/// Chrome configuration for the floating box: background, border set,
-/// radius and padding. Defaults to a filled, unbordered box.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct FloatingStyle {
-    /// Chrome (fill, border, radius, padding) of the box.
-    pub chrome: Chrome,
-}
-
-impl Default for FloatingStyle {
-    fn default() -> Self {
-        Self {
-            chrome: Chrome::filled(Color::Rgb(63, 63, 79)),
-        }
-    }
-}
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct FloatingState {}
 
 /// A bordered, floating box anchored inside its area. Content is composed:
 /// pass arbitrary views (text, badges, buttons) as children.
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct FloatingBox {
     /// Box width in cells.
     pub width: u16,
     /// Where the box anchors inside its area.
     pub position: FloatingPosition,
-    /// Per-instance chrome configuration.
-    pub style: FloatingStyle,
     /// Public state: the last rendered area.
     pub state: FloatingState,
     children: Vec<Node>,
@@ -109,10 +143,7 @@ impl FloatingBox {
         Self {
             width: 44,
             position: FloatingPosition::default(),
-            style: FloatingStyle::default(),
-            state: FloatingState {
-                area: Rect::new(0, 0, 0, 0),
-            },
+            state: FloatingState {},
             children,
         }
     }
@@ -134,28 +165,22 @@ impl FloatingBox {
         self.position = position;
     }
 
-    /// Builder shorthand: replace the style.
-    pub fn with_style(mut self, style: FloatingStyle) -> Self {
-        self.style = style;
-        self
-    }
-
     /// Total content height in cells, derived from measured children.
-    pub fn content_height(&self) -> u16 {
+    pub fn content_height(&self, chrome: &Chrome) -> u16 {
         let inner: u16 = self
             .children
             .iter()
             .map(|child| child.view.measure().map(|(_, height)| height).unwrap_or(1))
             .sum();
-        let vertical = u16::from(self.style.chrome.border.is_some()) * 2;
-        inner + self.style.chrome.padding.vertical * 2 + vertical
+        let vertical = u16::from(chrome.border.is_some()) * 2;
+        inner + chrome.padding.vertical * 2 + vertical
     }
 
     /// Resolves the box rect inside `bounds`. Bounds come from the frame
     /// buffer at render time, so a floating box can cover sibling views.
-    pub fn box_rect(&self, bounds: Rect) -> Rect {
+    pub fn box_rect(&self, bounds: Rect, chrome: &Chrome) -> Rect {
         let width = self.width.min(bounds.width).max(1);
-        let height = self.content_height().min(bounds.height).max(1);
+        let height = self.content_height(chrome).min(bounds.height).max(1);
         let (x, y) = match self.position {
             FloatingPosition::TopLeft => (bounds.x, bounds.y),
             FloatingPosition::TopCenter => (bounds.x + (bounds.width - width) / 2, bounds.y),
@@ -186,13 +211,23 @@ impl FloatingBox {
         };
         Rect::new(x, y, width, height)
     }
-}
 
-impl Default for FloatingBox {
-    fn default() -> Self {
-        Self::new(Vec::new())
+    pub(crate) fn paint(
+        &mut self,
+        buf: &mut Buffer,
+        cx: &mut Context,
+        theme: &Theme,
+        chrome: &Chrome,
+    ) -> Rect {
+        let rect = self.box_rect(buf.area, chrome);
+        let inner = draw_box(buf, rect, chrome, theme);
+        column(&mut self.children, inner, buf, cx, theme);
+        rect
     }
 }
+
+terminalui_core::view_kind!(FloatingBox => "floating_box");
+terminalui_core::impl_style_capabilities!(FloatingBox: Surface, Border, Text);
 
 impl View for FloatingBox {
     fn as_any(&mut self) -> &mut dyn Any {
@@ -201,10 +236,6 @@ impl View for FloatingBox {
 
     fn as_any_ref(&self) -> &dyn Any {
         self
-    }
-
-    fn kind(&self) -> &'static str {
-        "floating_box"
     }
 
     fn outline(&self) -> Option<String> {
@@ -222,13 +253,9 @@ impl View for FloatingBox {
         &mut self.children
     }
 
-    fn render(&mut self, area: Rect, buf: &mut Buffer, cx: &mut Context, theme: &Theme) {
-        self.state.area = area;
-        let rect = self.box_rect(buf.area);
-        let mut chrome = self.style.chrome.clone();
-        chrome.background = chrome.background.or(Some(theme.secondary));
-        let inner = draw_box(buf, rect, &chrome, theme);
-        column(&mut self.children, inner, buf, cx, theme);
+    fn render(&mut self, _area: Rect, buf: &mut Buffer, cx: &mut Context, theme: &Theme) {
+        let chrome = floating_chrome(cx, theme);
+        self.paint(buf, cx, theme, &chrome);
     }
 
     fn handle_event(&mut self, _event: &InputEvent, _cx: &mut Context) -> Outcome {

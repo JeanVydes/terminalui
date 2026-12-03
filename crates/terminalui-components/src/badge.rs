@@ -1,18 +1,18 @@
 //! Badge: a small status pill for categories, counts and states.
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Style};
-use serde::Serialize;
+use ratatui::style::{Color, Style as CellStyle};
+use serde::{Deserialize, Serialize};
 use std::any::Any;
 
 use terminalui_core::input::InputEvent;
 use terminalui_core::theme::Theme;
-use terminalui_core::{node, Context, Node, Outcome, Text, TextStyle, View};
+use terminalui_core::{node, Context, Node, Outcome, Style, Text, TextStyle, View};
 
 use super::layout::{row, Align};
 
 /// Semantic significance of the badge. Maps to theme colors.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum BadgeVariant {
@@ -27,33 +27,12 @@ pub enum BadgeVariant {
     Destructive,
 }
 
-/// Per-instance overrides of colors and geometry for a badge. Defaults match the theme.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-pub struct BadgeStyle {
-    /// Badge background. Defaults to the variant's color.
-    pub background: Option<Color>,
-    /// Render the contents in bold. Default true.
-    pub bold: Option<bool>,
-    /// Horizontal padding in cells. Default 1.
-    pub padding_x: Option<u16>,
-}
-
-/// Public state of the badge: the last rendered area.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct BadgeState {
-    /// Last rendered area, set during render.
-    pub area: Rect,
-}
-
 /// A small status pill for categories, counts and states.
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Badge {
     /// Semantic significance of the pill; colors a text with the theme.
     pub variant: BadgeVariant,
-    /// Per-instance overrides of colors and geometry.
-    pub style: BadgeStyle,
-    /// Where the badge rendered in the last pass; the host may read it.
-    pub state: BadgeState,
     children: Vec<Node>,
     themed_content: bool,
 }
@@ -73,10 +52,6 @@ impl Badge {
     pub fn with_children(children: Vec<Node>) -> Self {
         Self {
             variant: BadgeVariant::default(),
-            style: BadgeStyle::default(),
-            state: BadgeState {
-                area: Rect::new(0, 0, 0, 0),
-            },
             children,
             themed_content: false,
         }
@@ -85,12 +60,6 @@ impl Badge {
     /// Builder shorthand: set the variant.
     pub fn with_variant(mut self, variant: BadgeVariant) -> Self {
         self.variant = variant;
-        self
-    }
-
-    /// Builder shorthand: replace the style.
-    pub fn with_style(mut self, style: BadgeStyle) -> Self {
-        self.style = style;
         self
     }
 
@@ -104,7 +73,7 @@ impl Badge {
     }
 
     fn content_width(&self) -> u16 {
-        let padding = self.style.padding_x.unwrap_or(1);
+        let padding = 1;
         let measured: u16 = self
             .children
             .iter()
@@ -120,6 +89,9 @@ impl Default for Badge {
     }
 }
 
+terminalui_core::view_kind!(Badge => "badge");
+terminalui_core::impl_style_capabilities!(Badge: Surface, Text);
+
 impl View for Badge {
     fn as_any(&mut self) -> &mut dyn Any {
         self
@@ -127,10 +99,6 @@ impl View for Badge {
 
     fn as_any_ref(&self) -> &dyn Any {
         self
-    }
-
-    fn kind(&self) -> &'static str {
-        "badge"
     }
 
     fn measure(&self) -> Option<(u16, u16)> {
@@ -146,10 +114,24 @@ impl View for Badge {
     }
 
     fn render(&mut self, area: Rect, buf: &mut Buffer, cx: &mut Context, theme: &Theme) {
-        self.state.area = area;
         let width = self.content_width().min(area.width);
-        let padding = self.style.padding_x.unwrap_or(1);
-        let background = self.style.background.unwrap_or(self.background(theme));
+        let styles = cx.resolved_styles();
+        let padding = styles
+            .iter()
+            .rev()
+            .find_map(|style| match style {
+                Style::PaddingX(value) => u16::try_from(*value).ok(),
+                _ => None,
+            })
+            .unwrap_or(1);
+        let background = styles
+            .iter()
+            .rev()
+            .find_map(|style| match style {
+                Style::Background(color) => Some(color.resolve(theme)),
+                _ => None,
+            })
+            .unwrap_or(self.background(theme));
         if self.themed_content {
             if let Some(text) = self
                 .children
@@ -157,14 +139,22 @@ impl View for Badge {
                 .and_then(|node| node.view.as_any().downcast_mut::<Text>())
             {
                 let mut style = TextStyle::default().fg(contrasting_color(background, theme));
-                if self.style.bold.unwrap_or(true) {
+                if styles
+                    .iter()
+                    .rev()
+                    .find_map(|style| match style {
+                        Style::Bold(value) => Some(*value),
+                        _ => None,
+                    })
+                    .unwrap_or(true)
+                {
                     style = style.bold();
                 }
                 text.set_style(style);
             }
         }
         let rect = Rect::new(area.x, area.y, width.max(1), 1);
-        buf.set_style(rect, Style::default().bg(background));
+        buf.set_style(rect, CellStyle::default().bg(background));
         let inner_x = rect.x + padding.min(width);
         let inner_width = rect.width.saturating_sub(padding * 2).max(1);
         let inner = Rect::new(inner_x, rect.y, inner_width, 1);

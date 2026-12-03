@@ -7,7 +7,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, MouseButton, MouseEventK
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Modifier, Style};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::any::Any;
 
 use terminalui_core::input::InputEvent;
@@ -16,18 +16,14 @@ use terminalui_core::{Context, Outcome, View};
 
 use super::chrome::{draw_box, Chrome, Padding, Radius};
 use super::linefield::LineField;
-use super::menu::MenuStyle;
 use super::scroll::{clamp_view, render_scrollbar, Scroll};
 
 const MAX_VISIBLE: usize = 5;
 
 /// Public state of the inline field and the popup.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct AutocompleteState {
-    /// Last rendered area, set during render.
-    pub area: Rect,
-    /// Whether the inline field is focused by the tree.
-    pub focused: bool,
     /// Whether the suggestion popup is open.
     pub open: bool,
     /// Index of the highlighted suggestion inside the filtered view.
@@ -38,16 +34,14 @@ pub struct AutocompleteState {
 
 /// An inline single-line input with a suggestion dropdown under it. The
 /// host feeds the candidate list; the component filters it while typing.
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Autocomplete {
     /// The public state of the inline field and the popup visibility.
     pub state: AutocompleteState,
-    /// Per-instance overrides; defaults match the theme.
-    pub style: MenuStyle,
     /// The candidate suggestions shown in the popup.
     pub suggestions: Vec<String>,
     field: LineField,
-    #[serde(skip)]
     item_hits: Vec<Rect>,
 }
 
@@ -56,23 +50,14 @@ impl Autocomplete {
     pub fn new(suggestions: Vec<String>) -> Self {
         Self {
             state: AutocompleteState {
-                area: Rect::new(0, 0, 0, 0),
-                focused: false,
                 open: false,
                 highlight: 0,
                 offset: 0,
             },
-            style: MenuStyle::default(),
             suggestions,
             field: LineField::new(),
             item_hits: Vec::new(),
         }
-    }
-
-    /// Replace the style.
-    pub fn with_style(mut self, style: MenuStyle) -> Self {
-        self.style = style;
-        self
     }
 
     /// Replace the candidate list. Keeps the current text and highlight.
@@ -219,28 +204,24 @@ impl Autocomplete {
         Outcome::Consumed
     }
 
-    fn popup_rect(&self, bounds: Rect) -> Rect {
+    fn popup_rect(&self, bounds: Rect, trigger: Rect) -> Rect {
         let width = self
             .suggestions
             .iter()
             .map(|suggestion| suggestion.chars().count() as u16 + 2)
             .max()
             .unwrap_or(12)
-            .max(self.state.area.width)
+            .max(trigger.width)
             .min(bounds.width);
         let height = (self.matches().len().clamp(1, MAX_VISIBLE)) as u16 + 2;
-        let trigger_bottom = self.state.area.y + self.state.area.height;
+        let trigger_bottom = trigger.y + trigger.height;
         let below = bounds.y + bounds.height.saturating_sub(trigger_bottom);
         let y = if below >= height {
             trigger_bottom
         } else {
-            self.state.area.y.saturating_sub(height).max(bounds.y)
+            trigger.y.saturating_sub(height).max(bounds.y)
         };
-        let x = self
-            .state
-            .area
-            .x
-            .min(bounds.x + bounds.width.saturating_sub(width));
+        let x = trigger.x.min(bounds.x + bounds.width.saturating_sub(width));
         Rect::new(x, y, width, height)
     }
 }
@@ -251,6 +232,9 @@ impl Default for Autocomplete {
     }
 }
 
+terminalui_core::view_kind!(Autocomplete => "autocomplete");
+terminalui_core::impl_style_capabilities!(Autocomplete: Surface, Border, Text);
+
 impl View for Autocomplete {
     fn as_any(&mut self) -> &mut dyn Any {
         self
@@ -258,10 +242,6 @@ impl View for Autocomplete {
 
     fn as_any_ref(&self) -> &dyn Any {
         self
-    }
-
-    fn kind(&self) -> &'static str {
-        "autocomplete"
     }
 
     fn outline(&self) -> Option<String> {
@@ -283,12 +263,19 @@ impl View for Autocomplete {
     }
 
     fn render(&mut self, area: Rect, buf: &mut Buffer, cx: &mut Context, theme: &Theme) {
-        self.state.focused = cx.is_focused();
-        self.state.area = area;
+        let _focused = cx.is_focused();
         if area.width == 0 || area.height == 0 {
             return;
         }
-        let background = self.style.background.unwrap_or(theme.background);
+        let rules = cx.resolved_styles();
+        let background = rules
+            .iter()
+            .rev()
+            .find_map(|style| match style {
+                terminalui_core::Style::Background(color) => Some(color.resolve(theme)),
+                _ => None,
+            })
+            .unwrap_or(theme.background);
         let chrome = Chrome {
             background: Some(background),
             border: None,
@@ -300,12 +287,12 @@ impl View for Autocomplete {
         let inner = draw_box(buf, area, &chrome, theme);
         render_field(buf, inner, &self.field, theme);
 
-        if !self.state.open || !self.state.focused {
+        if !self.state.open || !cx.focused() {
             self.item_hits.clear();
             return;
         }
         let bounds = buf.area;
-        let popup = self.popup_rect(bounds);
+        let popup = self.popup_rect(bounds, area);
         let popup_chrome = Chrome {
             background: Some(theme.secondary),
             border: Some(super::chrome::Border::default()),
@@ -318,9 +305,30 @@ impl View for Autocomplete {
         let matches = self.matches();
         self.clamp_highlight();
         let visible = (popup_inner.height as usize).min(matches.len());
-        let highlight_bg = self.style.highlight_bg.unwrap_or(theme.primary);
-        let highlight_fg = self.style.highlight_fg.unwrap_or(theme.background);
-        let suggestion = self.style.label.unwrap_or(theme.foreground);
+        let highlight_bg = rules
+            .iter()
+            .rev()
+            .find_map(|style| match style {
+                terminalui_core::Style::HighlightBackground(color) => Some(color.resolve(theme)),
+                _ => None,
+            })
+            .unwrap_or(theme.primary);
+        let highlight_fg = rules
+            .iter()
+            .rev()
+            .find_map(|style| match style {
+                terminalui_core::Style::HighlightForeground(color) => Some(color.resolve(theme)),
+                _ => None,
+            })
+            .unwrap_or(theme.background);
+        let suggestion = rules
+            .iter()
+            .rev()
+            .find_map(|style| match style {
+                terminalui_core::Style::Label(color) => Some(color.resolve(theme)),
+                _ => None,
+            })
+            .unwrap_or(theme.foreground);
         self.item_hits.clear();
         for visible_index in 0..visible {
             let match_index = self.state.offset + visible_index;
@@ -365,8 +373,8 @@ impl View for Autocomplete {
     }
 
     fn handle_event(&mut self, event: &InputEvent, cx: &mut Context) -> Outcome {
-        self.state.focused = cx.is_focused();
-        if !self.state.focused {
+        let _focused = cx.is_focused();
+        if !cx.focused() {
             return Outcome::Ignored;
         }
         match event {
@@ -391,7 +399,7 @@ impl View for Autocomplete {
                         }
                     }
                 }
-                if self.state.area.contains(position) {
+                if cx.area().contains(position) {
                     self.state.open = true;
                     self.clamp_highlight();
                     return Outcome::Consumed;

@@ -27,7 +27,8 @@ pub enum DotSize {
 /// Knob set for the shading ramps. `density` and `dotsize` affect
 /// [`RenderStyle::Halftone`], [`RenderStyle::Braille`] and [`RenderStyle::Squares`]; `contrast` remaps
 /// every shading family except [`RenderStyle::Native`].
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct StyleTuning {
     /// Halftone coverage from 2..=6. Higher values fill more of the glyph
     /// ramp, or more Braille subpixels in components that render above cell resolution.
@@ -68,7 +69,7 @@ impl Default for StyleTuning {
 
 /// The built-in presentation choices. `Native` is the default and means
 /// "whatever the component was originally rendered with".
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum RenderStyle {

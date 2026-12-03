@@ -2,49 +2,47 @@
 use crossterm::event::{KeyCode, KeyEventKind, MouseButton, MouseEventKind};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
-use ratatui::style::{Color, Modifier, Style};
-use serde::Serialize;
+use ratatui::style::{Modifier, Style};
+use serde::{Deserialize, Serialize};
 use std::any::Any;
 
 use terminalui_core::input::InputEvent;
 use terminalui_core::theme::Theme;
-use terminalui_core::{Context, Outcome, View};
+use terminalui_core::{Context, Outcome, StyleGlyph, View};
 
 use super::icons::Icon;
 
-/// Public state of the breadcrumb: area, focus and highlight.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+fn style_glyph(glyph: StyleGlyph) -> &'static str {
+    match glyph {
+        StyleGlyph::Space => " ",
+        StyleGlyph::Dot => "·",
+        StyleGlyph::Bullet => "•",
+        StyleGlyph::Bar => "|",
+        StyleGlyph::VerticalBar => "│",
+        StyleGlyph::Slash => "/",
+        StyleGlyph::Backslash => "\\",
+        StyleGlyph::Arrow => "→",
+        StyleGlyph::Chevron => "›",
+        StyleGlyph::Check => "✓",
+        StyleGlyph::Cross => "×",
+        StyleGlyph::Block => "█",
+    }
+}
+
+/// Public state of the breadcrumb: highlighted segment.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct BreadcrumbState {
-    /// Last rendered area, set during render.
-    pub area: Rect,
-    /// Whether the breadcrumb would hold focus by the tree.
-    pub focused: bool,
     /// Index into the composed segments used by keyboard navigation.
     pub highlight: usize,
 }
 
-/// Per-instance overrides for a breadcrumb. Defaults match the theme.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-pub struct BreadcrumbStyle {
-    /// Color of the current (last) segment. Defaults to `theme.foreground`.
-    pub foreground: Option<Color>,
-    /// Color of the ancestor segments. Defaults to `theme.accent`.
-    pub accent: Option<Color>,
-    /// Separator color. Defaults to `theme.muted`.
-    pub muted: Option<Color>,
-    /// Bold the current segment. Default true.
-    pub bold_current: Option<bool>,
-    /// Separator between segments. Default `" › "`.
-    pub separator: Option<String>,
-}
-
 /// A navigation path rendered as a row of composed segments separated by a
 /// glyph. Segments are arbitrary views (usually [`terminalui_core::Text`]).
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Breadcrumb {
-    /// Per-instance overrides; defaults match the theme.
-    pub style: BreadcrumbStyle,
-    /// Public state: highlight and last rendered area.
+    /// Public state: highlighted segment.
     pub state: BreadcrumbState,
     children: Vec<terminalui_core::Node>,
     hit_areas: Vec<Rect>,
@@ -78,21 +76,10 @@ impl Breadcrumb {
     pub fn new(children: Vec<terminalui_core::Node>) -> Self {
         let highlight = children.len().saturating_sub(1);
         Self {
-            style: BreadcrumbStyle::default(),
-            state: BreadcrumbState {
-                area: Rect::new(0, 0, 0, 0),
-                focused: false,
-                highlight,
-            },
+            state: BreadcrumbState { highlight },
             children,
             hit_areas: Vec::new(),
         }
-    }
-
-    /// Builder shorthand: replace the style.
-    pub fn with_style(mut self, style: BreadcrumbStyle) -> Self {
-        self.style = style;
-        self
     }
 
     /// The segment the keyboard highlight is on.
@@ -108,6 +95,9 @@ impl Breadcrumb {
     }
 }
 
+terminalui_core::view_kind!(Breadcrumb => "breadcrumb");
+terminalui_core::impl_style_capabilities!(Breadcrumb: Surface, Text);
+
 impl View for Breadcrumb {
     fn as_any(&mut self) -> &mut dyn Any {
         self
@@ -115,10 +105,6 @@ impl View for Breadcrumb {
 
     fn as_any_ref(&self) -> &dyn Any {
         self
-    }
-
-    fn kind(&self) -> &'static str {
-        "breadcrumb"
     }
 
     fn outline(&self) -> Option<String> {
@@ -135,22 +121,55 @@ impl View for Breadcrumb {
 
     fn render(&mut self, area: Rect, buf: &mut Buffer, cx: &mut Context, theme: &Theme) {
         let focused = cx.is_focused();
-        self.state.focused = focused;
-        self.state.area = area;
+        let _focused = focused;
         self.hit_areas.clear();
         if self.children.is_empty() {
             return;
         }
         let y = area.y + area.height.saturating_sub(1) / 2;
         let last = self.children.len() - 1;
-        let foreground = self.style.foreground.unwrap_or(theme.foreground);
-        let accent = self.style.accent.unwrap_or(theme.accent);
-        let muted = self.style.muted.unwrap_or(theme.muted);
-        let bold_current = self.style.bold_current.unwrap_or(true);
-        let separator = self
-            .style
-            .separator
-            .clone()
+        let rules = cx.resolved_styles();
+        let foreground = rules
+            .iter()
+            .rev()
+            .find_map(|rule| match rule {
+                terminalui_core::Style::Foreground(color) => Some(color.resolve(theme)),
+                _ => None,
+            })
+            .unwrap_or(theme.foreground);
+        let accent = rules
+            .iter()
+            .rev()
+            .find_map(|rule| match rule {
+                terminalui_core::Style::Accent(color) => Some(color.resolve(theme)),
+                _ => None,
+            })
+            .unwrap_or(theme.accent);
+        let muted = rules
+            .iter()
+            .rev()
+            .find_map(|rule| match rule {
+                terminalui_core::Style::Muted(color) => Some(color.resolve(theme)),
+                _ => None,
+            })
+            .unwrap_or(theme.muted);
+        let bold_current = rules
+            .iter()
+            .rev()
+            .find_map(|rule| match rule {
+                terminalui_core::Style::BoldCurrent(value) => Some(*value),
+                _ => None,
+            })
+            .unwrap_or(true);
+        let separator = rules
+            .iter()
+            .rev()
+            .find_map(|rule| match rule {
+                terminalui_core::Style::Separator(glyph) => {
+                    Some(format!(" {} ", style_glyph(*glyph)))
+                }
+                _ => None,
+            })
             .unwrap_or_else(|| format!(" {} ", Icon::ChevronRight.glyph()));
         let right = area.x + area.width;
         let mut x = area.x;
@@ -166,7 +185,7 @@ impl View for Breadcrumb {
                 .unwrap_or(remaining)
                 .max(1);
             let is_current = index == last;
-            let highlight = self.state.focused && index == self.state.highlight;
+            let highlight = cx.focused() && index == self.state.highlight;
             let mut style = Style::default().fg(if is_current { foreground } else { accent });
             if is_current && bold_current {
                 style = style.add_modifier(Modifier::BOLD);
@@ -176,7 +195,7 @@ impl View for Breadcrumb {
             }
             buf.set_style(Rect::new(x, y, width, 1), style);
             let cell = Rect::new(x, y, width, 1);
-            child.view.render(cell, buf, cx, theme);
+            child.render(cell, buf, cx, theme);
             self.hit_areas.push(cell);
             x = x.saturating_add(width);
             if !is_current {
@@ -192,7 +211,7 @@ impl View for Breadcrumb {
 
     fn handle_event(&mut self, event: &InputEvent, cx: &mut Context) -> Outcome {
         let focused = cx.is_focused();
-        self.state.focused = focused;
+        let _focused = focused;
         if self.children.is_empty() {
             return Outcome::Ignored;
         }

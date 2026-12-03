@@ -4,46 +4,29 @@
 use crossterm::event::{KeyCode, KeyEventKind, MouseButton, MouseEventKind};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Style};
-use serde::Serialize;
+use ratatui::style::Style;
+use serde::{Deserialize, Serialize};
 use std::any::Any;
 
 use terminalui_core::input::InputEvent;
 use terminalui_core::theme::Theme;
 use terminalui_core::{node, Context, Node, Outcome, Text, View};
 
-/// Public state of the switch: area, on, focus and disabled.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+/// Public state of the switch: on.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct SwitchState {
-    /// Last rendered area, set during render.
-    pub area: Rect,
     /// Whether the switch is currently on.
     pub on: bool,
-    /// Whether the switch would hold focus by the tree.
-    pub focused: bool,
-    /// Whether interaction is disabled.
-    pub disabled: bool,
-}
-
-/// Per-instance overrides for a switch. Defaults match the theme.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-pub struct SwitchStyle {
-    /// Filled track color when on. Defaults to `theme.success`.
-    pub on: Option<Color>,
-    /// Track color when off. Defaults to `theme.muted`.
-    pub off: Option<Color>,
-    /// Knob color. Defaults to `theme.foreground`.
-    pub knob: Option<Color>,
 }
 
 /// A toggling switch. Label is composed: pass arbitrary views to
 /// [`Switch::new`]; the common case is a single [`Text`] view.
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Switch {
-    /// Public state: area, on, focus and disabled.
+    /// Public state: on.
     pub state: SwitchState,
-    /// Per-instance overrides; defaults match the theme.
-    pub style: SwitchStyle,
     children: Vec<Node>,
 }
 
@@ -56,13 +39,7 @@ impl Switch {
     /// Compose a switch from arbitrary views rendered after the track.
     pub fn new(children: Vec<Node>) -> Self {
         Self {
-            state: SwitchState {
-                area: Rect::new(0, 0, 0, 0),
-                on: false,
-                focused: false,
-                disabled: false,
-            },
-            style: SwitchStyle::default(),
+            state: SwitchState { on: false },
             children,
         }
     }
@@ -70,18 +47,6 @@ impl Switch {
     /// Builder shorthand: set whether the switch starts on.
     pub fn with_on(mut self, on: bool) -> Self {
         self.state.on = on;
-        self
-    }
-
-    /// Builder shorthand: disable or enable interaction.
-    pub fn with_disabled(mut self, disabled: bool) -> Self {
-        self.state.disabled = disabled;
-        self
-    }
-
-    /// Builder shorthand: replace the style.
-    pub fn with_style(mut self, style: SwitchStyle) -> Self {
-        self.style = style;
         self
     }
 
@@ -103,6 +68,9 @@ impl Default for Switch {
     }
 }
 
+terminalui_core::view_kind!(Switch => "switch");
+terminalui_core::impl_style_capabilities!(Switch: Surface, Text, Interaction);
+
 impl View for Switch {
     fn as_any(&mut self) -> &mut dyn Any {
         self
@@ -112,15 +80,8 @@ impl View for Switch {
         self
     }
 
-    fn kind(&self) -> &'static str {
-        "switch"
-    }
-
     fn outline(&self) -> Option<String> {
-        Some(format!(
-            "on={}, disabled={}",
-            self.state.on, self.state.disabled
-        ))
+        Some(format!("on={}", self.state.on))
     }
 
     fn measure(&self) -> Option<(u16, u16)> {
@@ -140,26 +101,50 @@ impl View for Switch {
     }
 
     fn render(&mut self, area: Rect, buf: &mut Buffer, cx: &mut Context, theme: &Theme) {
-        self.state.focused = !self.state.disabled && cx.is_focused();
-        self.state.area = area;
+        let _focused = cx.is_focused();
         if area.width == 0 || area.height == 0 {
             return;
         }
         let y = area.y;
         let muted = theme.muted;
-        let track = if self.state.disabled {
+        let rules = cx.resolved_styles();
+        let on_color = rules
+            .iter()
+            .rev()
+            .find_map(|rule| match rule {
+                terminalui_core::Style::On(color) => Some(color.resolve(theme)),
+                _ => None,
+            })
+            .unwrap_or(theme.success);
+        let off_color = rules
+            .iter()
+            .rev()
+            .find_map(|rule| match rule {
+                terminalui_core::Style::Off(color) => Some(color.resolve(theme)),
+                _ => None,
+            })
+            .unwrap_or(muted);
+        let track = if cx.has_interaction(terminalui_core::InteractionState::Disabled) {
             muted
         } else if self.state.on {
-            self.style.on.unwrap_or(theme.success)
+            on_color
         } else {
-            self.style.off.unwrap_or(muted)
+            off_color
         };
-        let knob = if self.state.disabled {
+        let knob_color = rules
+            .iter()
+            .rev()
+            .find_map(|rule| match rule {
+                terminalui_core::Style::Thumb(color) => Some(color.resolve(theme)),
+                _ => None,
+            })
+            .unwrap_or(theme.foreground);
+        let knob = if cx.has_interaction(terminalui_core::InteractionState::Disabled) {
             muted
-        } else if self.state.focused {
+        } else if cx.focused() {
             theme.accent
         } else {
-            self.style.knob.unwrap_or(theme.foreground)
+            knob_color
         };
         const TRACK_WIDTH: u16 = 6;
         let track_style = Style::default().fg(track);
@@ -180,22 +165,22 @@ impl View for Switch {
             1,
         );
         for child in &mut self.children {
-            child.view.render(content, buf, cx, theme);
+            child.render(content, buf, cx, theme);
         }
     }
 
     fn handle_event(&mut self, event: &InputEvent, cx: &mut Context) -> Outcome {
-        self.state.focused = !self.state.disabled && cx.is_focused();
-        if self.state.disabled {
+        let _focused = cx.is_focused();
+        if cx.has_interaction(terminalui_core::InteractionState::Disabled) {
             return Outcome::Ignored;
         }
         match event {
             InputEvent::Mouse(mouse) => {
                 let is_click = matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left));
-                let inside = mouse.column >= self.state.area.x
-                    && mouse.column < self.state.area.x.saturating_add(self.state.area.width)
-                    && mouse.row >= self.state.area.y
-                    && mouse.row < self.state.area.y.saturating_add(self.state.area.height);
+                let inside = mouse.column >= cx.area().x
+                    && mouse.column < cx.area().x.saturating_add(cx.area().width)
+                    && mouse.row >= cx.area().y
+                    && mouse.row < cx.area().y.saturating_add(cx.area().height);
                 if is_click && inside {
                     self.toggle();
                     return Outcome::Consumed;
@@ -203,7 +188,7 @@ impl View for Switch {
                 Outcome::Ignored
             }
             InputEvent::Key(key) => {
-                if !self.state.focused || key.kind != KeyEventKind::Press {
+                if !cx.focused() || key.kind != KeyEventKind::Press {
                     return Outcome::Ignored;
                 }
                 if matches!(key.code, KeyCode::Enter | KeyCode::Char(' ')) {
@@ -217,13 +202,10 @@ impl View for Switch {
     }
 
     fn focusable(&self) -> bool {
-        !self.state.disabled
+        true
     }
 
     fn activate(&mut self, _cx: &Context) -> bool {
-        if self.state.disabled {
-            return false;
-        }
         self.toggle();
         true
     }

@@ -6,8 +6,9 @@
 //! a selection when there is one, and paste replaces the selection. Turn it
 //! off with `.edit_mode(false)` to get the minimal original behavior.
 //!
-//! The caret is configurable via [`CursorStyle`] (shape, blink mode, blink
-//! speed, opacity, easing). System clipboard access goes through OSC 52:
+//! The caret is configurable via [`Caret`] (shape, blink mode, blink
+//! speed, opacity, easing), resolved from the node's common style rules.
+//! System clipboard access goes through OSC 52:
 //! `copy` and `cut` write to the terminal's clipboard, and `paste` from the
 //! system uses the terminal's bracketed-paste path (`Ctrl+Shift+V` or your
 //! terminal's paste key) via [`terminalui_core::input::InputEvent::Paste`].
@@ -15,38 +16,32 @@
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::Color;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::any::Any;
 use std::time::Duration;
 
 pub use super::chrome::{Border, Radius};
-pub use super::cursor::{CursorMode, CursorShape, CursorStyle};
+pub use super::cursor::{Caret, CursorMode, CursorShape};
 use terminalui_core::input::InputEvent;
 use terminalui_core::outline::quoted;
 use terminalui_core::theme::Theme;
 use terminalui_core::{node, Context, Node, Outcome, Text, View};
 use wrap::{visual_cursor, visual_rows};
 
-use super::scroll::ScrollbarStyle;
+pub use super::scroll::ScrollbarStyle;
 
 mod edit;
 mod render;
 mod wrap;
 
-/// Public state of the input: area, text, cursor, focus and scroll.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+/// Public state of the input: area, text, cursor, scroll.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct InputState {
-    /// Last rendered area, set during render.
-    pub area: Rect,
     /// The current text content.
     pub value: String,
     /// Cursor position in chars, counted across newlines.
     pub cursor: usize,
-    /// Whether the input would hold focus by the tree.
-    pub focused: bool,
-    /// Whether interaction is disabled.
-    pub disabled: bool,
     /// First visible line in multi-line mode.
     pub scroll: usize,
     /// Horizontal scroll in single-line mode when the text overflows.
@@ -60,52 +55,15 @@ pub struct InputState {
     pub anchor: Option<usize>,
 }
 
-/// Per-instance overrides for an input. Defaults match the theme.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct InputStyle {
-    /// Background of the box. Defaults to `theme.background`.
-    pub background: Option<Color>,
-    /// Text color. Defaults to `theme.foreground` (muted when disabled).
-    pub foreground: Option<Color>,
-    /// Placeholder color. Defaults to `theme.muted`.
-    pub placeholder: Option<Color>,
-    /// Caret color (accent used by the caret). Defaults to `theme.accent`.
-    pub cursor: Option<Color>,
-    /// Border of the box. Default: none.
-    pub border: Option<Border>,
-    /// Corner radius. Rounded corners when set.
-    pub radius: Radius,
-    /// Scrollbar for multi-line mode. Defaults to auto-visibility.
-    pub scrollbar: ScrollbarStyle,
-    /// Caret presentation.
-    pub cursor_style: CursorStyle,
-}
-
-impl Default for InputStyle {
-    fn default() -> Self {
-        Self {
-            background: None,
-            foreground: None,
-            placeholder: None,
-            cursor: None,
-            border: None,
-            radius: Radius::None,
-            scrollbar: ScrollbarStyle::default(),
-            cursor_style: CursorStyle::default(),
-        }
-    }
-}
-
 /// A single- or multi-line text input.
 ///
 /// The host decides when this view is focused (a tree can have many
 /// focusable inputs); events drive cursor, selection and editing.
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Input {
-    /// Public state: area, text, cursor, focus and scroll.
+    /// Public state: area, text, cursor, scroll.
     pub state: InputState,
-    /// Per-instance overrides; defaults match the theme.
-    pub style: InputStyle,
     /// Whether the input renders and edits multiple lines.
     pub multiline: bool,
     /// Edit mode: selection with Shift+arrows, Ctrl+A/C/X/V, Ctrl+L, and
@@ -116,10 +74,8 @@ pub struct Input {
     /// ephemeral.
     pub clipboard: Option<String>,
     /// Pulse/blink timer for the caret.
-    #[serde(skip)]
     pub blink: terminalui_animations::Animation,
     /// Current caret phase (visible vs hidden) for blink/pulse modes.
-    #[serde(skip)]
     pub blink_on: bool,
     /// Serialized as `children` so every node exposes a uniform child key.
     #[serde(rename = "children")]
@@ -142,18 +98,14 @@ impl Input {
     pub fn new() -> Self {
         Self {
             state: InputState {
-                area: Rect::new(0, 0, 0, 0),
                 value: String::new(),
                 cursor: 0,
-                focused: false,
-                disabled: false,
                 scroll: 0,
                 scroll_x: 0,
                 view_height: 1,
                 view_width: 1,
                 anchor: None,
             },
-            style: InputStyle::default(),
             multiline: false,
             edit_mode: true,
             clipboard: None,
@@ -164,12 +116,6 @@ impl Input {
             blink_on: true,
             placeholder: Vec::new(),
         }
-    }
-
-    /// Builder shorthand: replace the style.
-    pub fn with_style(mut self, style: InputStyle) -> Self {
-        self.style = style;
-        self
     }
 
     /// Set the line mode; multi-line inputs wrap and scroll vertically.
@@ -188,12 +134,6 @@ impl Input {
     /// advanced cursor keys). Default on.
     pub fn edit_mode(mut self, edit_mode: bool) -> Self {
         self.edit_mode = edit_mode;
-        self
-    }
-
-    /// Builder shorthand: set the caret style.
-    pub fn with_cursor_style(mut self, cursor_style: CursorStyle) -> Self {
-        self.style.cursor_style = cursor_style;
         self
     }
 
@@ -275,32 +215,6 @@ impl Input {
             .unwrap_or(0)
     }
 
-    /// Caret visibility in `0..=1`: mode visibility (with blink phase) times
-    /// the configured opacity.
-    pub(crate) fn caret_visibility(&self) -> f64 {
-        use super::cursor::CursorMode;
-        let mode = self.style.cursor_style.mode;
-        let phase = match mode {
-            CursorMode::Off => 1.0,
-            CursorMode::Blink => {
-                if self.blink_on {
-                    1.0
-                } else {
-                    0.0
-                }
-            }
-            CursorMode::Pulse => {
-                let progress = self.blink.progress();
-                if self.blink_on {
-                    1.0 - progress
-                } else {
-                    progress
-                }
-            }
-        };
-        phase * self.style.cursor_style.opacity
-    }
-
     pub(crate) fn line_start(&self, line: usize) -> usize {
         self.state
             .value
@@ -331,6 +245,9 @@ impl Default for Input {
     }
 }
 
+terminalui_core::view_kind!(Input => "input");
+terminalui_core::impl_style_capabilities!(Input: Surface, Border, Text, Scroll, Interaction);
+
 impl View for Input {
     fn as_any(&mut self) -> &mut dyn Any {
         self
@@ -340,27 +257,21 @@ impl View for Input {
         self
     }
 
-    fn kind(&self) -> &'static str {
-        "input"
-    }
-
     fn outline(&self) -> Option<String> {
         let selected = self
             .selection()
             .map(|(start, end)| (end - start).to_string());
         match selected {
             Some(count) => Some(format!(
-                "value={}, cursor={}, disabled={}, selected={}",
+                "value={}, cursor={}, selected={}",
                 quoted(&self.state.value),
                 self.state.cursor,
-                self.state.disabled,
                 count
             )),
             None => Some(format!(
-                "value={}, cursor={}, disabled={}",
+                "value={}, cursor={}",
                 quoted(&self.state.value),
-                self.state.cursor,
-                self.state.disabled
+                self.state.cursor
             )),
         }
     }
@@ -383,14 +294,15 @@ impl View for Input {
 
     fn tick(&mut self, delta: Duration, cx: &mut Context) {
         let focused = cx.is_focused();
-        edit::tick_blink(self, delta, focused);
+        let caret = Caret::resolve(cx);
+        edit::tick_blink(self, delta, focused, &caret);
     }
 
     fn focusable(&self) -> bool {
-        !self.state.disabled
+        true
     }
 
     fn activate(&mut self, _cx: &Context) -> bool {
-        !self.state.disabled
+        true
     }
 }

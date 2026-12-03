@@ -3,7 +3,7 @@
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use terminalui_core::input::InputEvent;
 use terminalui_core::theme::Theme;
@@ -19,7 +19,8 @@ use super::presentation::RenderStyle;
 /// With [`Separator::with_chrome`] the line is drawn as a one-cell-high
 /// boxed border instead: radius, dashes, double strokes, all from the
 /// shared chrome machinery.
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Separator {
     presentation: RenderStyle,
     glyph: Option<String>,
@@ -69,6 +70,8 @@ impl Default for Separator {
     }
 }
 
+terminalui_core::view_kind!(Separator => "separator");
+
 impl View for Separator {
     fn as_any(&mut self) -> &mut dyn std::any::Any {
         self
@@ -76,10 +79,6 @@ impl View for Separator {
 
     fn as_any_ref(&self) -> &dyn std::any::Any {
         self
-    }
-
-    fn kind(&self) -> &'static str {
-        "separator"
     }
 
     fn render(&mut self, area: Rect, buf: &mut Buffer, _cx: &mut Context, theme: &Theme) {

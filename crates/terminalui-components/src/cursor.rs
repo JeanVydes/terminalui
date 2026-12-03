@@ -1,12 +1,16 @@
 //! Cursor presentation for text inputs: shape, visibility mode, opacity and
-//! animation curve. Everything is configurable; the defaults match the
-//! classic steady block cursor.
+//! animation curve. The presentation is resolved from the node's common
+//! style rules; the defaults match the classic steady block cursor.
 
-use serde::Serialize;
-use terminalui_animations::Easing;
+use serde::{Deserialize, Serialize};
+use terminalui_animations::{Animation, Easing};
+use terminalui_core::styles::{
+    CursorMode as CommonMode, CursorShape as CommonShape, Style, StyleEasing,
+};
+use terminalui_core::Context;
 
 /// Shape of the caret cell.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CursorShape {
     /// Inverted cell over the character (classic block).
@@ -19,7 +23,7 @@ pub enum CursorShape {
 }
 
 /// Blink behavior of the caret.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum CursorMode {
@@ -32,10 +36,11 @@ pub enum CursorMode {
     Pulse,
 }
 
-/// Per-instance configuration of the caret. All fields are settable; use
-/// the `with_*` builders for ergonomic chaining.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
-pub struct CursorStyle {
+/// Caret presentation resolved from the common style rules for one render
+/// or tick pass. Not stored on the input: the node's rules are the source of
+/// truth.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Caret {
     /// Shape of the caret cell.
     pub shape: CursorShape,
     /// Visibility behavior of the caret.
@@ -48,7 +53,7 @@ pub struct CursorStyle {
     pub easing: Easing,
 }
 
-impl Default for CursorStyle {
+impl Default for Caret {
     fn default() -> Self {
         Self {
             shape: CursorShape::Block,
@@ -60,34 +65,86 @@ impl Default for CursorStyle {
     }
 }
 
-impl CursorStyle {
-    /// Builder shorthand: set the caret shape.
-    pub fn with_shape(mut self, shape: CursorShape) -> Self {
-        self.shape = shape;
-        self
+impl Caret {
+    /// Resolve the caret presentation from the style rules visible to this node.
+    pub(crate) fn resolve(cx: &Context) -> Self {
+        let rules = cx.resolved_styles();
+        let mut caret = Self::default();
+        for rule in rules {
+            match rule {
+                Style::Cursor {
+                    shape,
+                    mode,
+                    blink_ms,
+                } => {
+                    caret.shape = shape_from(*shape);
+                    caret.mode = mode_from(*mode);
+                    caret.blink_ms = (*blink_ms).max(1) as u64;
+                }
+                Style::CursorShape(shape) => caret.shape = shape_from(*shape),
+                Style::CursorMode(mode) => caret.mode = mode_from(*mode),
+                Style::BlinkMilliseconds(value) => caret.blink_ms = (*value).max(1) as u64,
+                Style::Opacity(value) => caret.opacity = value.clamp(0.0, 1.0),
+                Style::Easing(easing) => caret.easing = easing_from(*easing),
+                _ => {}
+            }
+        }
+        caret
     }
 
-    /// Builder shorthand: set the visibility mode.
-    pub fn with_mode(mut self, mode: CursorMode) -> Self {
-        self.mode = mode;
-        self
+    /// Caret visibility in `0..=1`: mode visibility (with blink phase) times
+    /// the configured opacity.
+    pub(crate) fn visibility(&self, blink: &Animation, blink_on: bool) -> f64 {
+        let phase = match self.mode {
+            CursorMode::Off => 1.0,
+            CursorMode::Blink => {
+                if blink_on {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
+            CursorMode::Pulse => {
+                let progress = blink.progress();
+                if blink_on {
+                    1.0 - progress
+                } else {
+                    progress
+                }
+            }
+        };
+        phase * self.opacity
     }
 
-    /// Builder shorthand: set the blink half-period in milliseconds.
-    pub fn with_blink_ms(mut self, blink_ms: u64) -> Self {
-        self.blink_ms = blink_ms;
-        self
+    /// Keep the blink animation in sync with the resolved timing.
+    pub(crate) fn sync_animation(&self, blink: &mut Animation) {
+        let duration = std::time::Duration::from_millis(self.blink_ms);
+        if blink.duration() != duration || blink.easing() != self.easing {
+            *blink = Animation::new(duration, self.easing);
+        }
     }
+}
 
-    /// Builder shorthand: set the opacity in `0..=1`.
-    pub fn with_opacity(mut self, opacity: f64) -> Self {
-        self.opacity = opacity.clamp(0.0, 1.0);
-        self
+fn shape_from(shape: CommonShape) -> CursorShape {
+    match shape {
+        CommonShape::Block => CursorShape::Block,
+        CommonShape::Underline => CursorShape::Underline,
+        CommonShape::Bar => CursorShape::Line,
     }
+}
 
-    /// Builder shorthand: set the pulse easing curve.
-    pub fn with_easing(mut self, easing: Easing) -> Self {
-        self.easing = easing;
-        self
+fn mode_from(mode: CommonMode) -> CursorMode {
+    match mode {
+        CommonMode::Steady | CommonMode::Hidden => CursorMode::Off,
+        CommonMode::Blinking => CursorMode::Blink,
+    }
+}
+
+fn easing_from(easing: StyleEasing) -> Easing {
+    match easing {
+        StyleEasing::Linear => Easing::Linear,
+        StyleEasing::EaseIn => Easing::EaseIn,
+        StyleEasing::EaseOut => Easing::EaseOut,
+        StyleEasing::EaseInOut => Easing::EaseInOut,
     }
 }

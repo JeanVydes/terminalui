@@ -3,7 +3,7 @@
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Color;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use terminalui_core::input::InputEvent;
 use terminalui_core::theme::Theme;
@@ -15,7 +15,8 @@ use super::chrome::{draw_box, BorderSet, Chrome, Padding};
 ///
 /// Border glyphs come from [`Chrome`] (see [`BorderSet`]); the emphasized
 /// variant paints the border in `theme.ring` instead of `theme.border`.
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Panel {
     children: Vec<Node>,
     chrome: Chrome,
@@ -79,6 +80,8 @@ impl Default for Panel {
     }
 }
 
+terminalui_core::view_kind!(Panel => "panel");
+
 impl View for Panel {
     fn as_any(&mut self) -> &mut dyn std::any::Any {
         self
@@ -86,10 +89,6 @@ impl View for Panel {
 
     fn as_any_ref(&self) -> &dyn std::any::Any {
         self
-    }
-
-    fn kind(&self) -> &'static str {
-        "panel"
     }
 
     fn children(&self) -> &[Node] {
@@ -114,7 +113,7 @@ impl View for Panel {
         }
         let inner = draw_box(buf, area, &chrome, theme);
         for child in &mut self.children {
-            child.view.render(inner, buf, cx, theme);
+            child.render(inner, buf, cx, theme);
         }
     }
 

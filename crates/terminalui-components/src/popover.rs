@@ -11,7 +11,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use std::any::Any;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use terminalui_core::input::InputEvent;
 use terminalui_core::theme::Theme;
@@ -20,7 +20,7 @@ use terminalui_core::{node, Context, Node, Outcome, Text, View};
 use super::floating::{FloatingBox, FloatingPosition};
 
 /// Which edge the caret is drawn on and which way it points.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum PopoverArrow {
@@ -34,10 +34,9 @@ pub enum PopoverArrow {
 }
 
 /// Public state of the popover: area, visibility and arrow edge.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct PopoverState {
-    /// Last rendered area, set during render.
-    pub area: Rect,
     /// Whether the popover is visible.
     pub visible: bool,
     /// Which edge the caret sits on.
@@ -48,7 +47,8 @@ pub struct PopoverState {
 /// arbitrary views to [`Popover::with_children`]; host decides what the
 /// popover means and when it closes (e.g. `show`/`hide`/`toggle` on the
 /// trigger's events).
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Popover {
     /// Public state: area, visibility and arrow edge.
     pub state: PopoverState,
@@ -67,7 +67,6 @@ impl Popover {
     pub fn with_children(children: Vec<Node>, x: u16, y: u16) -> Self {
         Self {
             state: PopoverState {
-                area: Rect::new(0, 0, 0, 0),
                 visible: true,
                 arrow: PopoverArrow::None,
             },
@@ -122,6 +121,8 @@ impl Popover {
     }
 }
 
+terminalui_core::view_kind!(Popover => "popover");
+
 impl View for Popover {
     fn as_any(&mut self) -> &mut dyn Any {
         self
@@ -129,10 +130,6 @@ impl View for Popover {
 
     fn as_any_ref(&self) -> &dyn Any {
         self
-    }
-
-    fn kind(&self) -> &'static str {
-        "popover"
     }
 
     fn outline(&self) -> Option<String> {
@@ -161,25 +158,22 @@ impl View for Popover {
     }
 
     fn render(&mut self, area: Rect, buf: &mut Buffer, cx: &mut Context, theme: &Theme) {
-        self.state.area = area;
         if !self.state.visible {
             return;
         }
         self.floating.render(area, buf, cx, theme);
-        let rect = self.floating.box_rect(buf.area);
+        let chrome = super::floating::floating_chrome(cx, theme);
+        let rect = self.floating.box_rect(buf.area, &chrome);
         let (glyph, edge_y) = match self.state.arrow {
             PopoverArrow::None => return,
             PopoverArrow::Top => ("▲", rect.y),
             PopoverArrow::Bottom => ("▼", rect.y + rect.height - 1),
         };
         let caret_x = rect.x + rect.width / 2;
-        let border = self.floating.style.chrome.border.unwrap_or_default();
+        let border = chrome.border.unwrap_or_default();
         let color = border.color.unwrap_or(theme.border);
         let style = ratatui::style::Style::default().fg(color);
-        let background = match self.floating.style.chrome.background {
-            Some(background) => background,
-            None => theme.secondary,
-        };
+        let background = chrome.background.unwrap_or(theme.secondary);
         buf.set_string(caret_x, edge_y, glyph, style.bg(background));
     }
 

@@ -46,7 +46,7 @@ pub(crate) fn row(
             .map(|(width, _)| width.min(remaining))
             .unwrap_or(remaining);
         let cell = Rect::new(x, area.y, width.max(1), 1);
-        child.view.render(cell, buf, cx, theme);
+        child.render(cell, buf, cx, theme);
         x = x.saturating_add(width + gap);
     }
 }
@@ -74,7 +74,7 @@ pub(crate) fn column(
             .unwrap_or(1)
             .max(1);
         let cell = Rect::new(area.x, y, area.width, height);
-        child.view.render(cell, buf, cx, theme);
+        child.render(cell, buf, cx, theme);
         y = y.saturating_add(height);
     }
 }

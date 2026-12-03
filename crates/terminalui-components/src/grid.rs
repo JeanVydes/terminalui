@@ -3,8 +3,8 @@ use super::presentation::RenderStyle;
 use crossterm::event::{KeyCode, KeyEventKind, MouseButton, MouseEventKind};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Style};
-use serde::Serialize;
+use ratatui::style::Style;
+use serde::{Deserialize, Serialize};
 use terminalui_core::input::InputEvent;
 use terminalui_core::outline::quoted;
 use terminalui_core::theme::Theme;
@@ -17,7 +17,7 @@ const DEFAULT_MIN_SIZE: u16 = 3;
 /// `Row` places panes side by side with vertical dividers (`│`).
 /// `Column` stacks panes with horizontal dividers (`─`).
 /// Nesting two grids gives a two-dimensional resizable grid.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum GridAxis {
@@ -27,37 +27,19 @@ pub enum GridAxis {
     Column,
 }
 
-/// Public state of the grid: area, focus and the active divider.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+/// Public state of the grid: area, the active divider.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct GridState {
-    /// Last rendered area, set during render.
-    pub area: Rect,
-    /// Whether the grid would hold focus by the tree.
-    pub focused: bool,
     /// Divider the keyboard resizes. Zero-based, at most `panes - 2`.
     pub divider: usize,
     /// Divider being dragged with the mouse, if any.
     pub dragging: Option<usize>,
 }
 
-/// Per-instance overrides for a grid. Defaults match the theme.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-pub struct GridStyle {
-    /// Divider color when idle. Defaults to `theme.border`.
-    pub divider: Option<Color>,
-    /// Divider color when focused/dragging. Defaults to `theme.ring`.
-    pub active: Option<Color>,
-    /// Glyph for vertical dividers (`Row` axis). Default `"│"`.
-    pub row_char: Option<String>,
-    /// Glyph for horizontal dividers (`Column` axis). Default `"─"`.
-    pub column_char: Option<String>,
-    /// Resolve divider glyphs from this presentation when `row_char`/`column_char`
-    /// are unset. Default [`RenderStyle::Native`].
-    pub presentation: Option<RenderStyle>,
-}
-
 /// A resizable layout grid: panes separated by draggable dividers.
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct ResizableGrid {
     /// Axis along which the panes are laid out.
     pub axis: GridAxis,
@@ -65,10 +47,8 @@ pub struct ResizableGrid {
     pub weights: Vec<u16>,
     /// Minimum size (cells) of each pane.
     pub min_sizes: Vec<u16>,
-    /// Public state: area, focus and the dividers.
+    /// Public state: area, the dividers.
     pub state: GridState,
-    /// Per-instance overrides; defaults match the theme.
-    pub style: GridStyle,
     /// Anchor of the active mouse drag.
     drag_anchor: u16,
     /// One composed view per pane, laid out in order. Children beyond
@@ -89,21 +69,12 @@ impl ResizableGrid {
             weights,
             min_sizes: vec![DEFAULT_MIN_SIZE; panes],
             state: GridState {
-                area: Rect::new(0, 0, 0, 0),
-                focused: false,
                 divider: 0,
                 dragging: None,
             },
-            style: GridStyle::default(),
             drag_anchor: 0,
             children: Vec::new(),
         }
-    }
-
-    /// Builder shorthand: replace the style.
-    pub fn with_style(mut self, style: GridStyle) -> Self {
-        self.style = style;
-        self
     }
 
     /// Panes laid out horizontally (side by side).
@@ -135,28 +106,28 @@ impl ResizableGrid {
 
     /// Current pane lengths (in cells) derived from the weights and the
     /// current area. Defaults to the zero-sized area before the first render.
-    pub fn pane_lengths(&self) -> Vec<u16> {
-        self.pane_lengths_for(self.axis_length(self.state.area))
+    pub fn pane_lengths(&self, area: Rect) -> Vec<u16> {
+        self.pane_lengths_for(self.axis_length(area))
     }
 
     /// Resize the divider at `index` by `delta` cells. Positive `delta`
     /// grows the left/top pane at the expense of the next one. Returns
     /// false when the index is out of range or the minimums forbid movement.
     /// This is the same operation the keyboard and the mouse wheel perform.
-    pub fn resize_divider(&mut self, index: usize, delta: i32) -> bool {
-        self.resize_divider_at(index, delta)
+    pub fn resize_divider(&mut self, index: usize, delta: i32, area: Rect) -> bool {
+        self.resize_divider_at(index, delta, area)
     }
 
     /// Set the left/top pane of divider `index` to exactly `size` cells.
     /// Clamped to the per-pane minimums.
-    pub fn set_divider_size(&mut self, index: usize, size: u16) -> bool {
-        let axis_len = self.axis_length(self.state.area);
+    pub fn set_divider_size(&mut self, index: usize, size: u16, area: Rect) -> bool {
+        let axis_len = self.axis_length(area);
         if axis_len == 0 || index >= self.divider_count() {
             return false;
         }
         let current = self.pane_lengths_for(axis_len);
         let current_size = current.get(index).copied().unwrap_or(0);
-        self.resize_divider_at(index, size as i32 - current_size as i32)
+        self.resize_divider_at(index, size as i32 - current_size as i32, area)
     }
 
     /// Replace the pane weights and rescale the layout. Sizes stay clamped
@@ -264,8 +235,8 @@ impl ResizableGrid {
 
     /// Moves the boundary of `divider` by `delta` cells (positive grows the
     /// left/top pane at the expense of the next one). Returns true if moved.
-    fn resize_divider_at(&mut self, divider: usize, delta: i32) -> bool {
-        let axis_len = self.axis_length(self.state.area);
+    fn resize_divider_at(&mut self, divider: usize, delta: i32, area: Rect) -> bool {
+        let axis_len = self.axis_length(area);
         if axis_len == 0 || divider >= self.divider_count() {
             return false;
         }
@@ -287,8 +258,8 @@ impl ResizableGrid {
         true
     }
 
-    fn hit_divider(&self, pos: u16) -> Option<usize> {
-        self.divider_positions(self.state.area)
+    fn hit_divider(&self, pos: u16, area: Rect) -> Option<usize> {
+        self.divider_positions(area)
             .iter()
             .enumerate()
             .find(|(_, position)| pos.abs_diff(**position) <= 1)
@@ -348,6 +319,9 @@ fn allocate(axis_len: u16, weights: &[u16], min_sizes: &[u16], dividers: u16) ->
     sizes
 }
 
+terminalui_core::view_kind!(ResizableGrid => "grid");
+terminalui_core::impl_style_capabilities!(ResizableGrid: Surface, Border);
+
 impl View for ResizableGrid {
     fn as_any(&mut self) -> &mut dyn std::any::Any {
         self
@@ -355,10 +329,6 @@ impl View for ResizableGrid {
 
     fn as_any_ref(&self) -> &dyn std::any::Any {
         self
-    }
-
-    fn kind(&self) -> &'static str {
-        "grid"
     }
 
     fn outline(&self) -> Option<String> {
@@ -379,25 +349,106 @@ impl View for ResizableGrid {
     }
 
     fn render(&mut self, area: Rect, buf: &mut Buffer, cx: &mut Context, theme: &Theme) {
-        self.state.area = area;
-        self.state.focused = cx.is_focused();
+        let _focused = cx.is_focused();
         let positions = self.divider_positions(area);
-        let divider_color = self.style.divider.unwrap_or(theme.border);
-        let active_color = self.style.active.unwrap_or(theme.ring);
-        let (hairline_h, hairline_v) = self.style.presentation.unwrap_or_default().hairline();
-        let row_char = self
-            .style
-            .row_char
-            .clone()
-            .unwrap_or_else(|| hairline_v.to_string());
-        let column_char = self
-            .style
-            .column_char
-            .clone()
-            .unwrap_or_else(|| hairline_h.to_string());
+        let rules = cx.resolved_styles();
+        let color = |kind: fn(&terminalui_core::Style) -> Option<&terminalui_core::StyleColor>,
+                     fallback| {
+            rules
+                .iter()
+                .rev()
+                .find_map(|rule| kind(rule))
+                .map(|color| color.resolve(theme))
+                .unwrap_or(fallback)
+        };
+        let divider_color = color(
+            |rule| {
+                if let terminalui_core::Style::Divider(color) = rule {
+                    Some(color)
+                } else {
+                    None
+                }
+            },
+            theme.border,
+        );
+        let active_color = color(
+            |rule| {
+                if let terminalui_core::Style::ActiveColor(color) = rule {
+                    Some(color)
+                } else {
+                    None
+                }
+            },
+            theme.ring,
+        );
+        let presentation = rules
+            .iter()
+            .rev()
+            .find_map(|rule| match rule {
+                terminalui_core::Style::RenderPresentation(value) => Some(match value {
+                    terminalui_core::StyleRenderStyle::Native => RenderStyle::Native,
+                    terminalui_core::StyleRenderStyle::Halftone => RenderStyle::Halftone,
+                    terminalui_core::StyleRenderStyle::Braille => RenderStyle::Braille,
+                    terminalui_core::StyleRenderStyle::Ascii => RenderStyle::Ascii,
+                    terminalui_core::StyleRenderStyle::DenseAscii => RenderStyle::DenseAscii,
+                    terminalui_core::StyleRenderStyle::Numbers => RenderStyle::Numbers,
+                    terminalui_core::StyleRenderStyle::Binary => RenderStyle::Binary,
+                    terminalui_core::StyleRenderStyle::Letters => RenderStyle::Letters,
+                    terminalui_core::StyleRenderStyle::Blocks => RenderStyle::Blocks,
+                    terminalui_core::StyleRenderStyle::Squares => RenderStyle::Squares,
+                    terminalui_core::StyleRenderStyle::Lines => RenderStyle::Lines,
+                    terminalui_core::StyleRenderStyle::Dither => RenderStyle::Dither,
+                }),
+                _ => None,
+            })
+            .unwrap_or_default();
+        let (hairline_h, hairline_v) = presentation.hairline();
+        let glyph = |kind: fn(&terminalui_core::Style) -> Option<terminalui_core::StyleGlyph>,
+                     fallback: &str| {
+            rules
+                .iter()
+                .rev()
+                .find_map(|rule| kind(rule))
+                .map(|glyph| match glyph {
+                    terminalui_core::StyleGlyph::Space => " ",
+                    terminalui_core::StyleGlyph::Dot => "·",
+                    terminalui_core::StyleGlyph::Bullet => "•",
+                    terminalui_core::StyleGlyph::Bar => "─",
+                    terminalui_core::StyleGlyph::VerticalBar => "│",
+                    terminalui_core::StyleGlyph::Slash => "/",
+                    terminalui_core::StyleGlyph::Backslash => "\\",
+                    terminalui_core::StyleGlyph::Arrow => "→",
+                    terminalui_core::StyleGlyph::Chevron => "›",
+                    terminalui_core::StyleGlyph::Check => "✓",
+                    terminalui_core::StyleGlyph::Cross => "×",
+                    terminalui_core::StyleGlyph::Block => "█",
+                })
+                .unwrap_or(fallback)
+                .to_string()
+        };
+        let row_char = glyph(
+            |rule| {
+                if let terminalui_core::Style::RowGlyph(glyph) = rule {
+                    Some(*glyph)
+                } else {
+                    None
+                }
+            },
+            hairline_v,
+        );
+        let column_char = glyph(
+            |rule| {
+                if let terminalui_core::Style::ColumnGlyph(glyph) = rule {
+                    Some(*glyph)
+                } else {
+                    None
+                }
+            },
+            hairline_h,
+        );
         for (index, position) in positions.iter().enumerate() {
-            let active = self.state.dragging == Some(index)
-                || (self.state.focused && self.state.divider == index);
+            let active =
+                self.state.dragging == Some(index) || (cx.focused() && self.state.divider == index);
             let style = if active {
                 Style::default().fg(active_color)
             } else {
@@ -428,20 +479,20 @@ impl View for ResizableGrid {
             let Some(pane) = panes.get(index).copied() else {
                 break;
             };
-            child.view.render(pane, buf, cx, theme);
+            child.render(pane, buf, cx, theme);
         }
     }
 
     fn handle_event(&mut self, event: &InputEvent, cx: &mut Context) -> Outcome {
         let focused = cx.is_focused();
-        self.state.focused = focused;
+        let _focused = focused;
         // Direct manipulation never needs the keyboard focus: wheel over a
         // divider resizes it, and press/drag/release captures the mouse.
         if let InputEvent::Mouse(mouse) = event {
             match mouse.kind {
                 MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
                     let position = self.axis_position(mouse.column, mouse.row);
-                    let Some(divider) = self.hit_divider(position) else {
+                    let Some(divider) = self.hit_divider(position, cx.area()) else {
                         return Outcome::Ignored;
                     };
                     let delta = if matches!(mouse.kind, MouseEventKind::ScrollUp) {
@@ -449,14 +500,14 @@ impl View for ResizableGrid {
                     } else {
                         -2
                     };
-                    return match self.resize_divider(divider, delta) {
+                    return match self.resize_divider(divider, delta, cx.area()) {
                         true => Outcome::Consumed,
                         false => Outcome::Ignored,
                     };
                 }
                 MouseEventKind::Down(MouseButton::Left) => {
                     let position = self.axis_position(mouse.column, mouse.row);
-                    if let Some(index) = self.hit_divider(position) {
+                    if let Some(index) = self.hit_divider(position, cx.area()) {
                         self.state.divider = index;
                         self.state.dragging = Some(index);
                         self.drag_anchor = position;
@@ -472,7 +523,7 @@ impl View for ResizableGrid {
                     if delta == 0 {
                         return Outcome::Ignored;
                     }
-                    return match self.resize_divider(index, delta) {
+                    return match self.resize_divider(index, delta, cx.area()) {
                         true => {
                             self.drag_anchor = position;
                             Outcome::Consumed
@@ -498,28 +549,28 @@ impl View for ResizableGrid {
                 let last_divider = self.divider_count();
                 match key.code {
                     KeyCode::Left if self.axis == GridAxis::Row => {
-                        if self.resize_divider_at(self.state.divider, -1) {
+                        if self.resize_divider_at(self.state.divider, -1, cx.area()) {
                             Outcome::Consumed
                         } else {
                             Outcome::Ignored
                         }
                     }
                     KeyCode::Right if self.axis == GridAxis::Row => {
-                        if self.resize_divider_at(self.state.divider, 1) {
+                        if self.resize_divider_at(self.state.divider, 1, cx.area()) {
                             Outcome::Consumed
                         } else {
                             Outcome::Ignored
                         }
                     }
                     KeyCode::Up if self.axis == GridAxis::Column => {
-                        if self.resize_divider_at(self.state.divider, -1) {
+                        if self.resize_divider_at(self.state.divider, -1, cx.area()) {
                             Outcome::Consumed
                         } else {
                             Outcome::Ignored
                         }
                     }
                     KeyCode::Down if self.axis == GridAxis::Column => {
-                        if self.resize_divider_at(self.state.divider, 1) {
+                        if self.resize_divider_at(self.state.divider, 1, cx.area()) {
                             Outcome::Consumed
                         } else {
                             Outcome::Ignored

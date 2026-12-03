@@ -8,7 +8,7 @@
 use crossterm::event::{KeyCode, KeyEventKind, MouseButton, MouseEventKind};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::any::Any;
 
 use terminalui_core::input::InputEvent;
@@ -17,40 +17,33 @@ use terminalui_core::{Context, Outcome, View};
 
 use super::chrome::draw_box;
 use super::menu::{
-    first_selectable, next_selectable, popup_height, popup_width, render_row, row_colors,
-    MenuEntry, MenuStyle,
+    first_selectable, next_selectable, popup_height, popup_width, render_row, row_colors, MenuEntry,
 };
 use super::scroll::{render_scrollbar, Scroll};
 
 const MAX_VISIBLE: usize = 8;
 
-/// Public state of the context menu: area, focus, open, highlight, offset, disabled, position.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+/// Public state of the context menu: open, highlight, offset, position.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct ContextState {
-    /// Last rendered area, set during render.
-    pub area: Rect,
-    /// Whether the menu would hold focus by the tree.
-    pub focused: bool,
     /// Whether the menu is open.
     pub open: bool,
     /// Index of the highlighted entry.
     pub highlight: usize,
     /// First visible entry when the popup overflows.
     pub offset: usize,
-    /// Whether interaction is disabled.
-    pub disabled: bool,
     /// Anchor point set by [`ContextMenu::open_at`].
     pub position: (u16, u16),
 }
 
 /// A right-click style menu at the mouse position. Activation is reported
 /// through [`ContextMenu::take_activated`].
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct ContextMenu {
-    /// Public state: area, focus, open, highlight, offset, disabled, position.
+    /// Public state: open, highlight, offset, position.
     pub state: ContextState,
-    /// Per-instance overrides; defaults match the theme.
-    pub style: MenuStyle,
     /// The entries shown in the popup, in order.
     pub items: Vec<MenuEntry>,
     activated: Option<usize>,
@@ -62,25 +55,15 @@ impl ContextMenu {
     pub fn new(items: Vec<MenuEntry>) -> Self {
         Self {
             state: ContextState {
-                area: Rect::new(0, 0, 0, 0),
-                focused: false,
                 open: false,
                 highlight: 0,
                 offset: 0,
-                disabled: false,
                 position: (0, 0),
             },
-            style: MenuStyle::default(),
             items,
             activated: None,
             item_hits: Vec::new(),
         }
-    }
-
-    /// Builder shorthand: replace the style.
-    pub fn with_style(mut self, style: MenuStyle) -> Self {
-        self.style = style;
-        self
     }
 
     /// Open the menu anchored at `x`, `y` (a mouse coordinate).
@@ -162,6 +145,8 @@ impl Default for ContextMenu {
     }
 }
 
+terminalui_core::view_kind!(ContextMenu => "context_menu");
+
 impl View for ContextMenu {
     fn as_any(&mut self) -> &mut dyn Any {
         self
@@ -169,10 +154,6 @@ impl View for ContextMenu {
 
     fn as_any_ref(&self) -> &dyn Any {
         self
-    }
-
-    fn kind(&self) -> &'static str {
-        "context_menu"
     }
 
     fn outline(&self) -> Option<String> {
@@ -183,26 +164,25 @@ impl View for ContextMenu {
     }
 
     fn focusable(&self) -> bool {
-        self.state.open && !self.state.disabled
+        self.state.open
     }
 
     fn render(&mut self, area: Rect, buf: &mut Buffer, cx: &mut Context, theme: &Theme) {
-        self.state.area = area;
         if area.width == 0 || area.height == 0 {
             return;
         }
         let focused = cx.is_focused();
-        self.state.focused = self.state.open && focused;
+        let _focused = self.state.open && focused;
         if !self.state.open {
             self.item_hits.clear();
             return;
         }
         let popup = self.popup_rect(area);
-        let chrome = super::menu::popup_chrome(&self.style, theme);
+        let chrome = super::menu::popup_chrome(cx, theme);
         let inner = draw_box(buf, popup, &chrome, theme);
         let visible = (inner.height as usize).min(self.items.len());
         self.clamp_offset();
-        let colors = row_colors(&self.style, theme);
+        let colors = row_colors(theme, cx);
         self.item_hits.clear();
         for visible_index in 0..visible {
             let index = self.state.offset + visible_index;
@@ -215,7 +195,7 @@ impl View for ContextMenu {
             self.item_hits.push(Rect::new(inner.x, y, inner.width, 1));
         }
         if self.items.len() > MAX_VISIBLE {
-            let style = self.style.scrollbar.clone().unwrap_or_default();
+            let style = super::scroll::ScrollbarStyle::from_styles(cx.styles(), theme);
             let mut scroll = Scroll::new(visible, self.items.len());
             scroll.offset = self.state.offset;
             render_scrollbar(buf, inner, &style, theme, &scroll);
@@ -224,13 +204,13 @@ impl View for ContextMenu {
 
     fn handle_event(&mut self, event: &InputEvent, cx: &mut Context) -> Outcome {
         let focused = cx.is_focused();
-        self.state.focused = self.state.open && focused;
-        if !self.state.open || self.state.disabled {
+        let _focused = self.state.open && focused;
+        if !self.state.open || cx.has_interaction(terminalui_core::InteractionState::Disabled) {
             return Outcome::Ignored;
         }
         match event {
             InputEvent::Key(key) => {
-                if !self.state.focused || key.kind != KeyEventKind::Press {
+                if !cx.focused() || key.kind != KeyEventKind::Press {
                     return Outcome::Ignored;
                 }
                 match key.code {

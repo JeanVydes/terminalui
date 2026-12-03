@@ -104,11 +104,11 @@ fn tree_view_expands_and_collapses_branches() {
     ));
     assert!(tree.focus("tree"));
     let before = tree.find::<TreeView>("tree").unwrap();
-    assert_eq!(before.selected_label(), Some("parent"));
+    assert_eq!(before.selected_label(), Some("parent".to_owned()));
     tree.handle_event(&key(KeyCode::Right));
     tree.handle_event(&key(KeyCode::Down));
     let inside = tree.find::<TreeView>("tree").unwrap();
-    assert_eq!(inside.selected_label(), Some("child-a"));
+    assert_eq!(inside.selected_label(), Some("child-a".to_owned()));
     assert_eq!(
         inside.selected_path().map(|path| path.len()),
         Some(2),
@@ -117,7 +117,7 @@ fn tree_view_expands_and_collapses_branches() {
     tree.handle_event(&key(KeyCode::Left));
     tree.handle_event(&key(KeyCode::Left));
     let collapsed = tree.find::<TreeView>("tree").unwrap();
-    assert_eq!(collapsed.selected_label(), Some("parent"));
+    assert_eq!(collapsed.selected_label(), Some("parent".to_owned()));
 }
 
 #[test]
@@ -135,7 +135,7 @@ fn tree_view_serializes_nodes_and_expansion() {
     ));
     let text = tree.to_json().expect("serialization succeeds");
     assert!(text.contains(r#""kind":"tree_view""#));
-    assert!(text.contains(r#""label":"parent""#));
+    assert!(text.contains(r#""content":"parent""#));
     assert!(text.contains(r#""expanded":true"#));
 }
 

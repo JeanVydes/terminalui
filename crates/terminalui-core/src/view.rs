@@ -11,6 +11,7 @@ use crate::input::InputEvent;
 use crate::node::Node;
 use crate::outcome::Outcome;
 use crate::theme::Theme;
+use crate::view_json::ViewJson;
 
 /// A composable view in the tree.
 ///
@@ -21,16 +22,14 @@ use crate::theme::Theme;
 /// Views are type-erased through `Any`. If you need to reach a concrete view
 /// from outside the tree (e.g. in a test), use [`View::as_any_ref`] with a
 /// typed query.
-pub trait View: Any + erased_serde::Serialize {
+///
+/// Implement [`ViewJson`] through [`view_kind!`](crate::view_kind), which also
+/// registers the type for JSON decoding.
+pub trait View: ViewJson {
     /// Type erasure hook. Required for typed queries through the tree.
     fn as_any(&mut self) -> &mut dyn Any;
     /// Read-only type erasure hook. Required for typed queries through the tree.
     fn as_any_ref(&self) -> &dyn Any;
-
-    /// Stable tag used by the outline and JSON output.
-    fn kind(&self) -> &'static str {
-        "view"
-    }
 
     /// Compact state shown by [`crate::Tree::inspect_outline`].
     ///
@@ -62,7 +61,7 @@ pub trait View: Any + erased_serde::Serialize {
             if child.hidden {
                 continue;
             }
-            child.view.tick(delta, cx);
+            child.tick(delta, cx);
         }
     }
 

@@ -9,7 +9,7 @@ use terminalui_animations::lerp_color;
 use terminalui_core::theme::Theme;
 use terminalui_core::Context;
 
-use super::super::cursor::CursorShape;
+use super::super::cursor::{Caret, CursorShape};
 use super::Input;
 
 use super::super::chrome::{draw_box, Border, Chrome, Padding};
@@ -23,41 +23,36 @@ pub(super) fn paint(
     cx: &mut Context,
     theme: &Theme,
 ) {
-    input.state.focused = if input.state.disabled {
-        false
-    } else {
-        cx.is_focused()
-    };
-    input.state.area = area;
+    let focused = cx.is_focused();
     if area.width == 0 || area.height == 0 {
         return;
     }
-    let cursor_color = input.style.cursor.unwrap_or(theme.accent);
-    let dimmed = input.state.disabled;
+    let cursor_color = cx
+        .resolved_styles()
+        .iter()
+        .rev()
+        .find_map(|rule| match rule {
+            terminalui_core::Style::Accent(color) => Some(color.resolve(theme)),
+            _ => None,
+        })
+        .unwrap_or(theme.accent);
+    let dimmed = cx.is_interaction_blocked();
     let default_fg = if dimmed {
         theme.muted
     } else {
         theme.foreground
     };
-    let text_color = input.style.foreground.unwrap_or(default_fg);
+    let text_color = cx
+        .resolved_styles()
+        .iter()
+        .rev()
+        .find_map(|rule| match rule {
+            terminalui_core::Style::Foreground(color) => Some(color.resolve(theme)),
+            _ => None,
+        })
+        .unwrap_or(default_fg);
 
-    let chrome = Chrome {
-        background: input.style.background,
-        border: input.style.border.map(|border| {
-            if input.state.focused {
-                Border {
-                    color: Some(theme.accent),
-                    ..border
-                }
-            } else {
-                border
-            }
-        }),
-        radius: input.style.radius,
-        padding: Padding::default(),
-        border_gradient: None,
-        fill_gradient: None,
-    };
+    let chrome = input_chrome(cx, theme, focused);
     let inner = draw_box(buf, area, &chrome, theme);
     input.state.view_height = inner.height.max(1) as usize;
     input.state.view_width = inner.width.max(1) as usize;
@@ -66,11 +61,12 @@ pub(super) fn paint(
     let text_y = inner.y + inner.height / 2;
     let max_text = inner.width.saturating_sub(padding_x + 1) as usize;
     let value = &input.state.value;
+    let caret = Caret::resolve(cx);
 
     if value.is_empty() {
         let rect = Rect::new(inner.x + 1, text_y, inner.width.saturating_sub(2), 1);
         row(&mut input.placeholder, rect, Align::Left, 1, buf, cx, theme);
-        if input.state.focused && !input.state.disabled {
+        if focused {
             let caret_y = if input.multiline { inner.y } else { text_y };
             draw_caret(
                 input,
@@ -82,6 +78,7 @@ pub(super) fn paint(
                     theme,
                     accent: cursor_color,
                     text_color,
+                    caret: &caret,
                 },
             );
         }
@@ -92,13 +89,16 @@ pub(super) fn paint(
     if input.multiline {
         paint_multiline(
             input,
+            cx,
             inner,
             max_text,
             buf,
             theme,
             text_color,
             cursor_color,
+            focused,
             selected_style,
+            &caret,
         );
     } else {
         paint_single_line(
@@ -110,7 +110,9 @@ pub(super) fn paint(
             theme,
             text_color,
             cursor_color,
+            focused,
             selected_style,
+            &caret,
         );
     }
 }
@@ -125,7 +127,9 @@ fn paint_single_line(
     theme: &Theme,
     text_color: Color,
     cursor_color: Color,
+    focused: bool,
     selected_style: Style,
+    caret: &Caret,
 ) {
     let chars: Vec<char> = input.state.value.chars().collect();
     let cursor_col = input.cursor_line_col().1;
@@ -153,7 +157,7 @@ fn paint_single_line(
             selected_style,
         );
     }
-    if !input.state.focused || input.state.disabled {
+    if !focused {
         return;
     }
     let max_cursor_x = inner.x + inner.width.saturating_sub(1);
@@ -171,6 +175,7 @@ fn paint_single_line(
             theme,
             accent: cursor_color,
             text_color,
+            caret,
         },
     );
 }
@@ -178,13 +183,16 @@ fn paint_single_line(
 #[allow(clippy::too_many_arguments)]
 fn paint_multiline(
     input: &mut Input,
+    cx: &Context,
     inner: Rect,
     max_text: usize,
     buf: &mut Buffer,
     theme: &Theme,
     text_color: Color,
     cursor_color: Color,
+    focused: bool,
     selected_style: Style,
+    caret: &Caret,
 ) {
     let inner_height = inner.height as usize;
     let rows = super::wrap::visual_rows(&input.state.value, max_text);
@@ -205,9 +213,15 @@ fn paint_multiline(
     }
     let mut scrollbar = Scroll::new(inner_height, rows.len());
     scrollbar.offset = input.state.scroll;
-    render_scrollbar(buf, inner, &input.style.scrollbar, theme, &scrollbar);
+    render_scrollbar(
+        buf,
+        inner,
+        &super::super::scroll::ScrollbarStyle::from_styles(cx.styles(), theme),
+        theme,
+        &scrollbar,
+    );
 
-    if !input.state.focused || input.state.disabled {
+    if !focused {
         return;
     }
     let (row_index, column) = super::wrap::visual_cursor(&rows, max_text, input.state.cursor);
@@ -227,9 +241,63 @@ fn paint_multiline(
                 theme,
                 accent: cursor_color,
                 text_color,
+                caret,
             },
         );
     }
+}
+
+// Resolve the box chrome from the common style rules: background, border
+// (plain by default when a border is configured) and radius.
+fn input_chrome(cx: &Context, theme: &Theme, focused: bool) -> Chrome {
+    let rules = cx.resolved_styles();
+    let mut chrome = Chrome::transparent();
+    for rule in rules {
+        match rule {
+            terminalui_core::Style::Background(color) => {
+                chrome.background = Some(color.resolve(theme));
+            }
+            terminalui_core::Style::Border {
+                color,
+                kind,
+                radius,
+            } => {
+                chrome.border = match kind {
+                    terminalui_core::BorderKind::None => None,
+                    _ => Some(Border {
+                        color: color
+                            .as_ref()
+                            .map(|color| color.resolve(theme))
+                            .or(if focused { Some(theme.accent) } else { None }),
+                        radius: match radius {
+                            terminalui_core::CornerRadius::None => {
+                                super::super::chrome::Radius::None
+                            }
+                            _ => super::super::chrome::Radius::Small,
+                        },
+                        ..Border::default()
+                    }),
+                };
+            }
+            terminalui_core::Style::Radius(radius) => {
+                chrome.radius = match radius {
+                    terminalui_core::CornerRadius::None => super::super::chrome::Radius::None,
+                    _ => super::super::chrome::Radius::Small,
+                };
+            }
+            terminalui_core::Style::Padding {
+                horizontal,
+                vertical,
+            } => {
+                chrome.padding = Padding {
+                    horizontal: (*horizontal).clamp(0, u16::MAX as i64) as u16,
+                    vertical: (*vertical).clamp(0, u16::MAX as i64) as u16,
+                };
+            }
+            _ => {}
+        }
+    }
+    chrome
 }
 
 fn paint_cell(
@@ -258,15 +326,16 @@ struct CaretArgs<'a> {
     theme: &'a Theme,
     accent: Color,
     text_color: Color,
+    caret: &'a Caret,
 }
 
 fn draw_caret(input: &Input, buf: &mut Buffer, args: CaretArgs<'_>) {
-    let style = &input.style.cursor_style;
-    let visibility = input.caret_visibility();
+    let style = args.caret;
+    let visibility = style.visibility(&input.blink, input.blink_on);
     let background = if args.cell_selected {
         args.theme.primary
     } else {
-        input.style.background.unwrap_or(args.theme.background)
+        args.theme.background
     };
     let Some(cell) = buf.cell_mut((args.x, args.y)) else {
         return;

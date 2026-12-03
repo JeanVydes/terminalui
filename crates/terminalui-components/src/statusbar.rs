@@ -4,8 +4,9 @@
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Style};
-use serde::Serialize;
+use ratatui::style::Style;
+
+use serde::{Deserialize, Serialize};
 use std::any::Any;
 
 use terminalui_core::input::InputEvent;
@@ -17,29 +18,17 @@ const SEPARATOR: &str = " │ ";
 const DEFAULT_UNMEASURED: u16 = 12;
 
 /// Public state of the bar: the last rendered area.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct StatusBarState {
-    /// Last rendered area, set during render.
-    pub area: Rect,
-}
-
-/// Per-instance overrides for a status bar. Defaults match the theme.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-pub struct StatusBarStyle {
-    /// Bar background. Defaults to `theme.secondary`.
-    pub background: Option<Color>,
-    /// Separator color. Defaults to `theme.muted`.
-    pub separator: Option<Color>,
-}
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct StatusBarState {}
 
 /// One row of segments pinned to the left and right edges of the bar.
 /// The trailing [`StatusBar::right`] children render flush to the right.
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct StatusBar {
     /// Public state: the last rendered area.
     pub state: StatusBarState,
-    /// Per-instance overrides; defaults match the theme.
-    pub style: StatusBarStyle,
     children: Vec<Node>,
     /// Number of trailing children pinned to the right edge.
     right_count: usize,
@@ -49,10 +38,7 @@ impl StatusBar {
     /// Creates an empty status bar.
     pub fn new() -> Self {
         Self {
-            state: StatusBarState {
-                area: Rect::new(0, 0, 0, 0),
-            },
-            style: StatusBarStyle::default(),
+            state: StatusBarState {},
             children: Vec::new(),
             right_count: 0,
         }
@@ -74,12 +60,6 @@ impl StatusBar {
         self
     }
 
-    /// Builder shorthand: replace the style.
-    pub fn with_style(mut self, style: StatusBarStyle) -> Self {
-        self.style = style;
-        self
-    }
-
     fn left_count(&self) -> usize {
         self.children.len() - self.right_count
     }
@@ -98,6 +78,9 @@ fn width_of(node: &Node) -> u16 {
         .unwrap_or(DEFAULT_UNMEASURED)
 }
 
+terminalui_core::view_kind!(StatusBar => "status_bar");
+terminalui_core::impl_style_capabilities!(StatusBar: Surface, Text);
+
 impl View for StatusBar {
     fn as_any(&mut self) -> &mut dyn Any {
         self
@@ -105,10 +88,6 @@ impl View for StatusBar {
 
     fn as_any_ref(&self) -> &dyn Any {
         self
-    }
-
-    fn kind(&self) -> &'static str {
-        "status_bar"
     }
 
     fn children(&self) -> &[Node] {
@@ -129,12 +108,26 @@ impl View for StatusBar {
     }
 
     fn render(&mut self, area: Rect, buf: &mut Buffer, cx: &mut Context, theme: &Theme) {
-        self.state.area = area;
         if area.width == 0 || area.height == 0 {
             return;
         }
-        let background = self.style.background.unwrap_or(theme.secondary);
-        let separator = self.style.separator.unwrap_or(theme.muted);
+        let rules = cx.resolved_styles();
+        let background = rules
+            .iter()
+            .rev()
+            .find_map(|rule| match rule {
+                terminalui_core::Style::Background(color) => Some(color.resolve(theme)),
+                _ => None,
+            })
+            .unwrap_or(theme.secondary);
+        let separator = rules
+            .iter()
+            .rev()
+            .find_map(|rule| match rule {
+                terminalui_core::Style::SeparatorColor(color) => Some(color.resolve(theme)),
+                _ => None,
+            })
+            .unwrap_or(theme.muted);
         buf.set_style(area, Style::default().bg(background));
 
         let separator_style = Style::default().fg(separator).bg(background);

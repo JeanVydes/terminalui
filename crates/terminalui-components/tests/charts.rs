@@ -2,17 +2,28 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use terminalui_components::axis::{format_value, nice_domain, nice_max};
 use terminalui_components::candlechart::{Candle, CandleChart};
-use terminalui_components::linechart::{LineChart, LineChartStyle};
+use terminalui_components::linechart::LineChart;
 use terminalui_components::piechart::{PieChart, PieSlice};
-use terminalui_components::scroll::{ScrollbarStyle, ScrollbarVisibility};
+
 use terminalui_core::theme::Theme;
-use terminalui_core::{node, Text, Tree};
+use terminalui_core::{node, Style, StyleColor, Styles, Text, Tree, Visibility};
 
 fn render(view: impl terminalui_core::View + 'static, area: Rect) -> Buffer {
     let mut tree = Tree::new(node("chart", view));
     let mut buffer = Buffer::empty(area);
     tree.render(area, &mut buffer, &Theme::default());
     buffer
+}
+
+fn render_styled(view: impl terminalui_core::View + 'static, styles: Styles, area: Rect) -> Buffer {
+    let mut tree = Tree::new(node("chart", view).with_styles(styles));
+    let mut buffer = Buffer::empty(area);
+    tree.render(area, &mut buffer, &Theme::default());
+    buffer
+}
+
+fn red_line_style() -> Styles {
+    Styles(vec![Style::Line(StyleColor::Indexed(1))])
 }
 
 fn painted(buffer: &Buffer, area: Rect) -> String {
@@ -28,14 +39,11 @@ fn painted(buffer: &Buffer, area: Rect) -> String {
 
 #[test]
 fn line_chart_keeps_negative_values_in_its_auto_domain() {
-    let chart = LineChart::new().with_style(LineChartStyle {
-        line: Some(ratatui::style::Color::Red),
-        ..LineChartStyle::default()
-    });
+    let chart = LineChart::new();
     let mut chart = chart;
     chart.set_series(vec![-12.0, 4.0]);
     let area = Rect::new(0, 0, 48, 14);
-    let output = painted(&render(chart, area), area);
+    let output = painted(&render_styled(chart, red_line_style(), area), area);
 
     assert!(output.contains("-12"));
     assert!(output.contains("●"));
@@ -56,16 +64,13 @@ fn small_line_values_get_a_small_axis_range() {
 fn line_chart_downsampling_preserves_a_narrow_peak() {
     let mut values = vec![0.0; 100];
     values[51] = 100.0;
-    let chart = LineChart::new().with_style(LineChartStyle {
-        line: Some(ratatui::style::Color::Red),
-        ..LineChartStyle::default()
-    });
+    let chart = LineChart::new();
     let mut chart = chart;
     chart.set_series(values);
     let area = Rect::new(0, 0, 48, 14);
-    let buffer = render(chart, area);
+    let buffer = render_styled(chart, red_line_style(), area);
 
-    assert_eq!(buffer[(20, 2)].fg, ratatui::style::Color::Red);
+    assert_eq!(buffer[(20, 2)].fg, ratatui::style::Color::Indexed(1));
 }
 
 #[test]
@@ -84,16 +89,13 @@ fn line_chart_history_keeps_the_newest_samples() {
 
 #[test]
 fn line_chart_preserves_missing_samples_as_timeline_gaps() {
-    let mut chart = LineChart::new().with_style(LineChartStyle {
-        line: Some(ratatui::style::Color::Red),
-        ..LineChartStyle::default()
-    });
+    let mut chart = LineChart::new();
     chart.set_gapped_series(vec![Some(1.0), None, Some(1.0)]);
     let area = Rect::new(0, 0, 48, 14);
-    let buffer = render(chart, area);
+    let buffer = render_styled(chart, red_line_style(), area);
     let red_dots_in_gap = (13..26).any(|x| {
         (2..10).any(|y| {
-            buffer[(x, y)].symbol() == "●" && buffer[(x, y)].fg == ratatui::style::Color::Red
+            buffer[(x, y)].symbol() == "●" && buffer[(x, y)].fg == ratatui::style::Color::Indexed(1)
         })
     });
 
@@ -195,17 +197,16 @@ fn candle_chart_reserves_the_scrollbar_column() {
             volume: 1.0,
         })
         .collect();
-    let mut chart =
-        CandleChart::new().with_style(terminalui_components::candlechart::CandleChartStyle {
-            scrollbar: Some(ScrollbarStyle {
-                visible: ScrollbarVisibility::Always,
-                ..ScrollbarStyle::default()
-            }),
-            ..Default::default()
-        });
+    let mut chart = CandleChart::new();
     chart.set_series(candles);
     let area = Rect::new(0, 0, 60, 15);
-    let buffer = render(chart, area);
+    let buffer = render_styled(
+        chart,
+        Styles(vec![Style::Scrollbar(Styles(vec![
+            Style::ScrollbarVisibility(Visibility::Always),
+        ]))]),
+        area,
+    );
 
     assert!((3..12).any(|y| buffer[(59, y)].fg != Theme::default().muted));
 }

@@ -3,14 +3,17 @@
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use terminalui_core::input::InputEvent;
 use terminalui_core::theme::Theme;
 use terminalui_core::{node, Context, Outcome, Stack, Text, Tree, View};
 
-#[derive(Default, Serialize)]
+#[derive(Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct FocusProbe;
+
+terminalui_core::view_kind!(FocusProbe => "focus_probe");
 
 impl View for FocusProbe {
     fn as_any(&mut self) -> &mut dyn std::any::Any {
@@ -19,10 +22,6 @@ impl View for FocusProbe {
 
     fn as_any_ref(&self) -> &dyn std::any::Any {
         self
-    }
-
-    fn kind(&self) -> &'static str {
-        "focus_probe"
     }
 
     fn render(&mut self, _area: Rect, _buf: &mut Buffer, cx: &mut Context, _theme: &Theme) {

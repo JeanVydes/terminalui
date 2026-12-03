@@ -21,15 +21,25 @@
 //!
 //! # Customization
 //!
-//! Components use two layering tiers of configuration:
+//! Components share a typed style list and node-level interaction state.
+//! Use `styled_node` with the capability traits from the prelude to configure a
+//! view before it is erased into a tree node. Common styles remain on the node,
+//! not in component-specific style fields. Components expose only the style
+//! capabilities they consume.
 //!
-//! - [`Theme`](terminalui_core::Theme) is the global palette. Pass your own
-//!   [`Theme`](terminalui_core::Theme) to every render call by constructing
-//!   the tree with it.
-//! - Every component exposes an `XxxStyle`, all-`Option`, defaulting to the
-//!   theme, plus a `.with_style(...)` builder for chained construction.
+//! ```rust
+//! use terminalui_components::{button::{Button, ButtonVariant}, prelude::*};
+//! use terminalui_core::ThemeColor;
 //!
-//! # Serialization
+//! let _save = styled_node("save", Button::new(ButtonVariant::Primary, "Save"))
+//!     .background(ThemeColor::Primary)
+//!     .border(BorderKind::Plain, ThemeColor::Border)
+//!     .padding_x(1)
+//!     .disabled()
+//!     .build();
+//! ```
+//!
+//! Components not yet migrated may still expose their legacy style builders.
 //!
 //! Every component serializes its full state to JSON through
 //! [`Tree::to_json`](terminalui_core::Tree::to_json), including private
@@ -91,3 +101,7 @@ pub mod tabs;
 pub mod toast;
 pub mod tooltip;
 pub mod treeview;
+
+pub mod prelude {
+    pub use terminalui_core::prelude::*;
+}

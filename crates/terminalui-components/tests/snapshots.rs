@@ -14,27 +14,37 @@ use terminalui_components::select::Select;
 use terminalui_components::slider::Slider;
 use terminalui_components::table::{Table, TableCell, TableRow};
 use terminalui_components::toast::{Toast, ToastKind};
-use terminalui_core::{node, Stack, Text, Tree};
+use terminalui_core::{node, InteractionState, Stack, Text, Tree};
 
 fn tree() -> Tree {
     let mut button = Button::new(ButtonVariant::Primary, "Save");
-    button.set_disabled(true);
     button.set_loading(true);
+
+    let mut button_node = node("button", button);
+    button_node.set_interaction(InteractionState::Disabled, true);
 
     let mut checkbox = Checkbox::with_label("Remember");
     checkbox.state.checked = true;
-    checkbox.state.disabled = true;
+
+    let mut checkbox_node = node("checkbox", checkbox);
+    checkbox_node.set_interaction(InteractionState::Disabled, true);
 
     let mut input = Input::new().with_placeholder("search");
     input.set_value("abc");
-    input.state.disabled = true;
+
+    let mut input_node = node("input", input);
+    input_node.set_interaction(InteractionState::Disabled, true);
 
     let mut slider = Slider::new(0.0, 10.0, 1.0);
     slider.set_value(4.0);
-    slider.set_disabled(true);
 
-    let mut select = Select::new(vec![node("a", Text::new("alpha"))]).with_selected(0);
-    select.state.disabled = true;
+    let mut slider_node = node("slider", slider);
+    slider_node.set_interaction(InteractionState::Disabled, true);
+
+    let select = Select::new(vec![node("a", Text::new("alpha"))]).with_selected(0);
+
+    let mut select_node = node("select", select);
+    select_node.set_interaction(InteractionState::Disabled, true);
 
     let mut list = List::with_items(vec!["a", "b", "c"]);
     list.state.selected = 2;
@@ -58,11 +68,11 @@ fn tree() -> Tree {
     Tree::new(node(
         "root",
         Stack::vertical().children(vec![
-            node("button", button),
-            node("checkbox", checkbox),
-            node("input", input),
-            node("slider", slider),
-            node("select", select),
+            button_node,
+            checkbox_node,
+            input_node,
+            slider_node,
+            select_node,
             node("list", list),
             node("table", table),
             node("field", field),
@@ -102,28 +112,43 @@ fn control_state_is_serialized_verbatim() {
     assert_eq!(button["kind"], "button");
     assert_eq!(button["view"]["variant"], "primary");
     assert_eq!(button["view"]["state"]["pressed"], false);
-    assert_eq!(button["view"]["state"]["disabled"], true);
+    assert_eq!(
+        button["state"]["interaction"],
+        serde_json::json!(["disabled"])
+    );
     assert_eq!(button["view"]["state"]["loading"], true);
 
     let checkbox = find(root, "checkbox").expect("checkbox node");
     assert_eq!(checkbox["view"]["state"]["checked"], true);
-    assert_eq!(checkbox["view"]["state"]["disabled"], true);
+    assert_eq!(
+        checkbox["state"]["interaction"],
+        serde_json::json!(["disabled"])
+    );
 
     let input = find(root, "input").expect("input node");
     assert_eq!(input["view"]["state"]["value"], "abc");
     assert_eq!(input["view"]["state"]["cursor"], 3);
-    assert_eq!(input["view"]["state"]["disabled"], true);
+    assert_eq!(
+        input["state"]["interaction"],
+        serde_json::json!(["disabled"])
+    );
 
     let slider = find(root, "slider").expect("slider node");
     assert_eq!(slider["view"]["value"], 4.0);
     assert_eq!(slider["view"]["min"], 0.0);
     assert_eq!(slider["view"]["max"], 10.0);
-    assert_eq!(slider["view"]["state"]["disabled"], true);
+    assert_eq!(
+        slider["state"]["interaction"],
+        serde_json::json!(["disabled"])
+    );
 
     let select = find(root, "select").expect("select node");
     assert_eq!(select["view"]["selected"], 0);
     assert_eq!(select["view"]["state"]["open"], false);
-    assert_eq!(select["view"]["state"]["disabled"], true);
+    assert_eq!(
+        select["state"]["interaction"],
+        serde_json::json!(["disabled"])
+    );
 }
 
 #[test]
@@ -164,7 +189,7 @@ fn containers_keep_indices_and_children() {
 #[test]
 fn outline_shows_compact_state_for_components() {
     let outline = tree().inspect_outline();
-    assert!(outline.contains("button [button] {pressed=false, disabled=true, loading=true}"));
+    assert!(outline.contains("button [button] {pressed=false, loading=true}"));
     assert!(outline.contains("toast [toast] {kind='Info', expired=true}"));
     assert!(outline.contains("field [form_field] {name='email', required=false, error='required'}"));
     assert!(outline.contains("row-0 [table_row] {is_header=false}"));

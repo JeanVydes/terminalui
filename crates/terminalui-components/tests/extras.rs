@@ -124,12 +124,9 @@ fn gauge_renders_bar_and_readout() {
 
 #[test]
 fn gauge_warns_past_threshold() {
-    use terminalui_components::gauge::GaugeStyle;
-    let style = GaugeStyle {
-        warn_above: Some(0.5),
-        ..GaugeStyle::default()
-    };
-    let mut tree = single(node("gauge", Gauge::new(0.8).with_style(style)));
+    let mut gauge = node("gauge", Gauge::new(0.8));
+    gauge.set_style(terminalui_core::Style::WarningThreshold(0.5));
+    let mut tree = single(gauge);
     let area = Rect::new(0, 0, 40, 1);
     let painted = painted(&mut tree, area);
     assert!(painted.contains("80%"), "readout: {painted}");

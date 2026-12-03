@@ -3,8 +3,8 @@ use std::time::Duration;
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Style};
-use serde::Serialize;
+use ratatui::style::Style;
+use serde::{Deserialize, Serialize};
 use std::any::Any;
 
 use terminalui_core::input::InputEvent;
@@ -15,32 +15,21 @@ use super::layout::{row, Align};
 use super::presentation::RenderStyle;
 
 /// Public state of the spinner: area, frame index and elapsed time.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct SpinnerState {
-    /// Last rendered area, set during render.
-    pub area: Rect,
     /// Index of the current animation frame.
     pub frame: usize,
     /// Time elapsed since the spinner was created.
     pub elapsed: Duration,
 }
 
-/// Per-instance overrides for a spinner. Defaults match the theme.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-pub struct SpinnerStyle {
-    /// Glyph color. Defaults to `theme.accent`.
-    pub color: Option<Color>,
-    /// Milliseconds between frames.
-    pub interval_ms: Option<u64>,
-}
-
 /// A rotating glyph, optionally with composed views next to it.
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Spinner {
     /// Which glyph set to draw. Defaults to [`RenderStyle::Native`].
     pub presentation: RenderStyle,
-    /// Per-instance overrides; defaults match the theme.
-    pub style: SpinnerStyle,
     /// Public state: area, frame index and elapsed time.
     pub state: SpinnerState,
     children: Vec<Node>,
@@ -58,9 +47,7 @@ impl Spinner {
     pub fn new() -> Self {
         Self {
             presentation: RenderStyle::Native,
-            style: SpinnerStyle::default(),
             state: SpinnerState {
-                area: Rect::new(0, 0, 0, 0),
                 frame: 0,
                 elapsed: Duration::ZERO,
             },
@@ -80,16 +67,6 @@ impl Spinner {
         self
     }
 
-    /// Builder shorthand: replace the style.
-    pub fn with_style(mut self, style: SpinnerStyle) -> Self {
-        self.style = style;
-        self
-    }
-
-    fn interval_ms(&self) -> u64 {
-        self.style.interval_ms.unwrap_or(90)
-    }
-
     fn children_width(&self) -> u16 {
         let measured: u16 = self
             .children
@@ -106,6 +83,9 @@ impl Default for Spinner {
     }
 }
 
+terminalui_core::view_kind!(Spinner => "spinner");
+terminalui_core::impl_style_capabilities!(Spinner: Surface, Text);
+
 impl View for Spinner {
     fn as_any(&mut self) -> &mut dyn Any {
         self
@@ -113,10 +93,6 @@ impl View for Spinner {
 
     fn as_any_ref(&self) -> &dyn Any {
         self
-    }
-
-    fn kind(&self) -> &'static str {
-        "spinner"
     }
 
     fn outline(&self) -> Option<String> {
@@ -138,8 +114,15 @@ impl View for Spinner {
     }
 
     fn render(&mut self, area: Rect, buf: &mut Buffer, cx: &mut Context, theme: &Theme) {
-        self.state.area = area;
-        let color = self.style.color.unwrap_or(theme.accent);
+        let color = cx
+            .resolved_styles()
+            .iter()
+            .rev()
+            .find_map(|rule| match rule {
+                terminalui_core::Style::Accent(color) => Some(color.resolve(theme)),
+                _ => None,
+            })
+            .unwrap_or(theme.accent);
         let frames = self.presentation.frames();
         let glyph = frames[self.state.frame % frames.len()];
         let y = area.y + area.height.saturating_sub(1) / 2;
@@ -157,7 +140,16 @@ impl View for Spinner {
 
     fn tick(&mut self, delta: Duration, cx: &mut Context) {
         self.state.elapsed += delta;
-        let interval = Duration::from_millis(self.interval_ms());
+        let interval_ms = cx
+            .resolved_styles()
+            .iter()
+            .rev()
+            .find_map(|rule| match rule {
+                terminalui_core::Style::IntervalMilliseconds(value) => Some((*value).max(1) as u64),
+                _ => None,
+            })
+            .unwrap_or(90);
+        let interval = Duration::from_millis(interval_ms);
         let mut guard = 0usize;
         while self.state.elapsed >= interval && guard < 2048 {
             self.state.elapsed -= interval;
@@ -165,7 +157,7 @@ impl View for Spinner {
             guard += 1;
         }
         for child in &mut self.children {
-            child.view.tick(delta, cx);
+            child.tick(delta, cx);
         }
     }
 }

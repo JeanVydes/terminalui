@@ -5,7 +5,7 @@
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::any::Any;
 
 use terminalui_core::input::InputEvent;
@@ -25,36 +25,11 @@ const AXIS_WIDTH: u16 = 8;
 /// Ticks on a zero-based value axis.
 const AXIS_DIVISIONS: usize = 10;
 
-/// Public state of the chart: the last rendered area.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct LineChartState {
-    /// Last rendered area, set during render.
-    pub area: Rect,
-    /// Whether the chart would hold focus by the tree. Charts are display-only.
-    pub focused: bool,
-}
-
-/// Per-instance overrides for a line chart. Defaults match the theme.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-pub struct LineChartStyle {
-    /// Line and point color. Defaults to `theme.accent`.
-    pub line: Option<Color>,
-    /// Grid dot color. Defaults to `theme.muted`.
-    pub grid: Option<Color>,
-    /// Axis label color. Defaults to `theme.muted`.
-    pub label: Option<Color>,
-    /// Latest-value tag background. Defaults to `theme.accent`.
-    pub latest: Option<Color>,
-}
-
 /// A compact line chart over a single `f64` series. Values are consumed in
 /// order; keep feeding [`LineChart::push`] to watch a live value.
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct LineChart {
-    /// Last rendered area, set during render.
-    pub state: LineChartState,
-    /// Per-instance overrides; defaults match the theme.
-    pub style: LineChartStyle,
     /// Which glyph set paints the line. Defaults to [`RenderStyle::Native`].
     pub presentation: RenderStyle,
     /// Shading knobs for non-`Native` presentations.
@@ -74,11 +49,6 @@ impl LineChart {
     /// Creates an empty chart. Series starts empty; the domain auto-fits.
     pub fn new() -> Self {
         Self {
-            state: LineChartState {
-                area: Rect::new(0, 0, 0, 0),
-                focused: false,
-            },
-            style: LineChartStyle::default(),
             presentation: RenderStyle::default(),
             tuning: StyleTuning::default(),
             children: Vec::new(),
@@ -90,12 +60,6 @@ impl LineChart {
             pointer_origin: (0, 0),
             domain: None,
         }
-    }
-
-    /// Builder shorthand: replace the style.
-    pub fn with_style(mut self, style: LineChartStyle) -> Self {
-        self.style = style;
-        self
     }
 
     /// Builder shorthand: pick the glyph set.
@@ -218,6 +182,9 @@ impl Default for LineChart {
     }
 }
 
+terminalui_core::view_kind!(LineChart => "line_chart");
+terminalui_core::impl_style_capabilities!(LineChart: Surface, Text);
+
 impl View for LineChart {
     fn as_any(&mut self) -> &mut dyn Any {
         self
@@ -225,10 +192,6 @@ impl View for LineChart {
 
     fn as_any_ref(&self) -> &dyn Any {
         self
-    }
-
-    fn kind(&self) -> &'static str {
-        "line_chart"
     }
 
     fn outline(&self) -> Option<String> {
@@ -251,7 +214,6 @@ impl View for LineChart {
         if area.width == 0 || area.height == 0 {
             return;
         }
-        self.state.area = area;
         self.plot_area = Rect::default();
         self.sample_columns.clear();
         buf.set_style(area, Style::default().bg(theme.background));
@@ -277,9 +239,31 @@ impl View for LineChart {
         if area.width < 12 || area.height < 5 {
             return;
         }
-        let line_color = self.style.line.unwrap_or(theme.accent);
-        let grid_color = self.style.grid.unwrap_or(theme.muted);
-        let label_color = self.style.label.unwrap_or(theme.muted);
+        let rules = cx.resolved_styles();
+        let line_color = rules
+            .iter()
+            .rev()
+            .find_map(|rule| match rule {
+                terminalui_core::Style::Line(color) => Some(color.resolve(theme)),
+                _ => None,
+            })
+            .unwrap_or(theme.accent);
+        let grid_color = rules
+            .iter()
+            .rev()
+            .find_map(|rule| match rule {
+                terminalui_core::Style::Grid(color) => Some(color.resolve(theme)),
+                _ => None,
+            })
+            .unwrap_or(theme.muted);
+        let label_color = rules
+            .iter()
+            .rev()
+            .find_map(|rule| match rule {
+                terminalui_core::Style::Label(color) => Some(color.resolve(theme)),
+                _ => None,
+            })
+            .unwrap_or(theme.muted);
         let glyphs = self.presentation.resolve(Presentation {
             grid: "·",
             wick: "│",
@@ -414,9 +398,14 @@ impl View for LineChart {
             y,
             tag,
             9,
-            Style::default()
-                .fg(theme.background)
-                .bg(self.style.latest.unwrap_or(line_color)),
+            Style::default().fg(theme.background).bg(rules
+                .iter()
+                .rev()
+                .find_map(|rule| match rule {
+                    terminalui_core::Style::Latest(color) => Some(color.resolve(theme)),
+                    _ => None,
+                })
+                .unwrap_or(line_color)),
         );
         hover::paint(self, buf, theme, &to_y, plot_top, plot_bottom);
     }

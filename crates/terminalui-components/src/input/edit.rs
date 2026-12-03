@@ -14,13 +14,8 @@ pub(super) fn handle_event(
     event: &InputEvent,
     cx: &mut Context,
 ) -> terminalui_core::Outcome {
-    let focused = if input.state.disabled {
-        false
-    } else {
-        cx.is_focused()
-    };
-    input.state.focused = focused;
-    if input.state.disabled {
+    let focused = cx.is_focused();
+    if cx.is_interaction_blocked() {
         return terminalui_core::Outcome::Ignored;
     }
     match event {
@@ -49,13 +44,18 @@ fn handle_key(input: &mut Input, key: &KeyEvent, focused: bool) -> terminalui_co
     }
 }
 
-pub(super) fn tick_blink(input: &mut Input, delta: Duration, focused: bool) {
-    if !focused || input.state.disabled {
+pub(super) fn tick_blink(
+    input: &mut Input,
+    delta: Duration,
+    focused: bool,
+    caret: &super::super::cursor::Caret,
+) {
+    if !focused {
         return;
     }
-    use super::CursorMode;
-    let mode = input.style.cursor_style.mode;
-    if mode == CursorMode::Off {
+    caret.sync_animation(&mut input.blink);
+    let mode = caret.mode;
+    if mode == super::CursorMode::Off {
         return;
     }
     input.blink.tick(delta);

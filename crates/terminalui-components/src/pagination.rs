@@ -2,8 +2,8 @@
 use crossterm::event::{KeyCode, KeyEventKind, MouseButton, MouseEventKind};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
-use ratatui::style::{Color, Modifier, Style};
-use serde::Serialize;
+use ratatui::style::{Modifier, Style};
+use serde::{Deserialize, Serialize};
 use std::any::Any;
 
 use terminalui_core::input::InputEvent;
@@ -12,52 +12,31 @@ use terminalui_core::{node, Context, Node, Outcome, Text, View};
 
 use super::icons::Icon;
 
-/// Public state of the pager: area, focus and current page.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+/// Public state of the pager: area, current page.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct PaginationState {
-    /// Last rendered area, set during render.
-    pub area: Rect,
-    /// Whether the pager would hold focus by the tree.
-    pub focused: bool,
     /// Current page, zero-based.
     pub page: usize,
-}
-
-/// Per-instance overrides for pagination. Defaults match the theme.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-pub struct PaginationStyle {
-    /// Current page background. Defaults to `theme.primary`.
-    pub selected_bg: Option<Color>,
-    /// Current page number color. Defaults to `theme.background`.
-    pub selected_fg: Option<Color>,
-    /// Active arrow and page number color. Defaults to `theme.foreground`.
-    pub foreground: Option<Color>,
-    /// Disabled arrow/ellipsis color. Defaults to `theme.muted`.
-    pub muted: Option<Color>,
-    /// Bold the current page. Default true.
-    pub bold_selected: Option<bool>,
-    /// Below this width the compact `‹ 3/9 ›` layout is used. Default 14.
-    pub compact_width: Option<u16>,
 }
 
 /// A pager. One [`Text`] child is composed per page; the visible window
 /// follows the current page. Hosts read [`Pagination::page`] to know which
 /// page is active.
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Pagination {
     /// Total number of pages; always at least 1.
     pub total_pages: usize,
     /// Consecutive page numbers shown around the current page. Default 5.
     pub max_visible_pages: usize,
-    /// Public state: area, focus and current page.
+    /// Public state: area, current page.
     pub state: PaginationState,
-    /// Per-instance overrides; defaults match the theme.
-    pub style: PaginationStyle,
     children: Vec<Node>,
     hit_areas: Vec<(HitTarget, Rect)>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum HitTarget {
     Previous,
@@ -75,12 +54,7 @@ impl Pagination {
         Self {
             total_pages,
             max_visible_pages: 5,
-            state: PaginationState {
-                area: Rect::new(0, 0, 0, 0),
-                focused: false,
-                page: 0,
-            },
-            style: PaginationStyle::default(),
+            state: PaginationState { page: 0 },
             children,
             hit_areas: Vec::new(),
         }
@@ -91,12 +65,6 @@ impl Pagination {
         let mut pagination = Self::new(total_pages);
         pagination.go_to(page);
         pagination
-    }
-
-    /// Builder shorthand: replace the style.
-    pub fn with_style(mut self, style: PaginationStyle) -> Self {
-        self.style = style;
-        self
     }
 
     /// How many consecutive page numbers to show. Clamped to at least 1.
@@ -177,6 +145,9 @@ impl Pagination {
     }
 }
 
+terminalui_core::view_kind!(Pagination => "pagination");
+terminalui_core::impl_style_capabilities!(Pagination: Text);
+
 impl View for Pagination {
     fn as_any(&mut self) -> &mut dyn Any {
         self
@@ -184,10 +155,6 @@ impl View for Pagination {
 
     fn as_any_ref(&self) -> &dyn Any {
         self
-    }
-
-    fn kind(&self) -> &'static str {
-        "pagination"
     }
 
     fn outline(&self) -> Option<String> {
@@ -206,15 +173,59 @@ impl View for Pagination {
     }
 
     fn render(&mut self, area: Rect, buf: &mut Buffer, cx: &mut Context, theme: &Theme) {
-        self.state.area = area;
-        self.state.focused = cx.is_focused();
+        let _focused = cx.is_focused();
         self.hit_areas.clear();
-        let selected_bg = self.style.selected_bg.unwrap_or(theme.primary);
-        let selected_fg = self.style.selected_fg.unwrap_or(theme.background);
-        let foreground = self.style.foreground.unwrap_or(theme.foreground);
-        let muted = self.style.muted.unwrap_or(theme.muted);
-        let bold_selected = self.style.bold_selected.unwrap_or(true);
-        let compact_width = self.style.compact_width.unwrap_or(14);
+        let rules = cx.resolved_styles();
+        let selected_bg = rules
+            .iter()
+            .rev()
+            .find_map(|rule| match rule {
+                terminalui_core::Style::SelectedBackground(color) => Some(color.resolve(theme)),
+                _ => None,
+            })
+            .unwrap_or(theme.primary);
+        let selected_fg = rules
+            .iter()
+            .rev()
+            .find_map(|rule| match rule {
+                terminalui_core::Style::SelectedForeground(color) => Some(color.resolve(theme)),
+                _ => None,
+            })
+            .unwrap_or(theme.background);
+        let foreground = rules
+            .iter()
+            .rev()
+            .find_map(|rule| match rule {
+                terminalui_core::Style::Foreground(color) => Some(color.resolve(theme)),
+                _ => None,
+            })
+            .unwrap_or(theme.foreground);
+        let muted = rules
+            .iter()
+            .rev()
+            .find_map(|rule| match rule {
+                terminalui_core::Style::Muted(color) => Some(color.resolve(theme)),
+                _ => None,
+            })
+            .unwrap_or(theme.muted);
+        let bold_selected = rules
+            .iter()
+            .rev()
+            .find_map(|rule| match rule {
+                terminalui_core::Style::BoldSelected(bold) => Some(*bold),
+                _ => None,
+            })
+            .unwrap_or(true);
+        let compact_width = rules
+            .iter()
+            .rev()
+            .find_map(|rule| match rule {
+                terminalui_core::Style::CompactWidth(width) => {
+                    Some((*width).clamp(0, u16::MAX as i64) as u16)
+                }
+                _ => None,
+            })
+            .unwrap_or(14);
         let y = area.y + area.height.saturating_sub(1) / 2;
 
         let compact = area.width < compact_width;
@@ -256,7 +267,7 @@ impl View for Pagination {
                             buf.set_style(cell, style);
                         }
                         let inner = Rect::new(x + 1, y, width.saturating_sub(2), 1);
-                        self.children[index].view.render(inner, buf, cx, theme);
+                        self.children[index].render(inner, buf, cx, theme);
                         self.hit_areas.push((HitTarget::Page(index), cell));
                         x = x.saturating_add(width);
                     }
@@ -286,7 +297,7 @@ impl View for Pagination {
 
     fn handle_event(&mut self, event: &InputEvent, cx: &mut Context) -> Outcome {
         let focused = cx.is_focused();
-        self.state.focused = focused;
+        let _focused = focused;
         match event {
             InputEvent::Key(key) => {
                 if !focused || key.kind != KeyEventKind::Press {

@@ -4,8 +4,8 @@
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Style};
-use serde::Serialize;
+use ratatui::style::Style;
+use serde::{Deserialize, Serialize};
 use std::any::Any;
 
 use terminalui_core::input::InputEvent;
@@ -19,34 +19,11 @@ use super::presentation::{RenderStyle, StyleTuning};
 
 const AXIS_WIDTH: u16 = 8;
 
-/// Public state of the chart: the last rendered area.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct BarChartState {
-    /// Last rendered area, set during render.
-    pub area: Rect,
-    /// Whether the chart would hold focus by the tree. Charts are display-only.
-    pub focused: bool,
-}
-
-/// Per-instance overrides for a bar chart. Defaults match the theme.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-pub struct BarChartStyle {
-    /// Bar fill color. Defaults to `theme.primary`.
-    pub bar: Option<Color>,
-    /// Grid dot color. Defaults to `theme.muted`.
-    pub grid: Option<Color>,
-    /// Axis label color. Defaults to `theme.muted`.
-    pub label: Option<Color>,
-}
-
 /// Vertical bars over host-provided values. One x label per bar is drawn
 /// in a row under the baseline when [`BarChart::with_labels`] sets them.
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct BarChart {
-    /// Where the chart rendered in the last pass; the host may read it.
-    pub state: BarChartState,
-    /// Colors; defaults match the theme.
-    pub style: BarChartStyle,
     /// Which glyph set paints the bars. Defaults to [`RenderStyle::Native`].
     pub presentation: RenderStyle,
     /// Shading knobs for non-`Native` presentations.
@@ -61,23 +38,12 @@ impl BarChart {
     /// Creates an empty bar chart. Values and labels start empty.
     pub fn new() -> Self {
         Self {
-            state: BarChartState {
-                area: Rect::new(0, 0, 0, 0),
-                focused: false,
-            },
-            style: BarChartStyle::default(),
             presentation: RenderStyle::default(),
             tuning: StyleTuning::default(),
             children: Vec::new(),
             values: Vec::new(),
             labels: Vec::new(),
         }
-    }
-
-    /// Builder shorthand: replace the style.
-    pub fn with_style(mut self, style: BarChartStyle) -> Self {
-        self.style = style;
-        self
     }
 
     /// Builder shorthand: pick the glyph set.
@@ -127,6 +93,9 @@ impl Default for BarChart {
     }
 }
 
+terminalui_core::view_kind!(BarChart => "bar_chart");
+terminalui_core::impl_style_capabilities!(BarChart: Surface, Text);
+
 impl View for BarChart {
     fn as_any(&mut self) -> &mut dyn Any {
         self
@@ -134,10 +103,6 @@ impl View for BarChart {
 
     fn as_any_ref(&self) -> &dyn Any {
         self
-    }
-
-    fn kind(&self) -> &'static str {
-        "bar_chart"
     }
 
     fn outline(&self) -> Option<String> {
@@ -160,7 +125,6 @@ impl View for BarChart {
         if area.width == 0 || area.height == 0 {
             return;
         }
-        self.state.area = area;
         buf.set_style(area, Style::default().bg(theme.background));
         let caption_height = u16::from(!self.children.is_empty());
         if caption_height > 0 {
@@ -185,9 +149,31 @@ impl View for BarChart {
         if area.height < 4 || area.width < 12 {
             return;
         }
-        let bar_color = self.style.bar.unwrap_or(theme.primary);
-        let grid_color = self.style.grid.unwrap_or(theme.muted);
-        let label_color = self.style.label.unwrap_or(theme.muted);
+        let rules = cx.resolved_styles();
+        let bar_color = rules
+            .iter()
+            .rev()
+            .find_map(|style| match style {
+                terminalui_core::Style::Bar(color) => Some(color.resolve(theme)),
+                _ => None,
+            })
+            .unwrap_or(theme.primary);
+        let grid_color = rules
+            .iter()
+            .rev()
+            .find_map(|style| match style {
+                terminalui_core::Style::Grid(color) => Some(color.resolve(theme)),
+                _ => None,
+            })
+            .unwrap_or(theme.muted);
+        let label_color = rules
+            .iter()
+            .rev()
+            .find_map(|style| match style {
+                terminalui_core::Style::Label(color) => Some(color.resolve(theme)),
+                _ => None,
+            })
+            .unwrap_or(theme.muted);
 
         let plot_top = area.y + caption_height + 1;
         let labels_y = area.y + area.height - label_row;

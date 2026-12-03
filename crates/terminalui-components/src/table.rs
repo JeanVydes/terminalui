@@ -2,8 +2,8 @@
 use crossterm::event::{KeyCode, KeyEventKind, MouseButton, MouseEventKind};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
-use ratatui::style::{Color, Modifier, Style};
-use serde::Serialize;
+use ratatui::style::{Modifier, Style};
+use serde::{Deserialize, Serialize};
 use std::any::Any;
 
 use terminalui_core::input::InputEvent;
@@ -16,7 +16,8 @@ use super::scroll::{render_scrollbar, Scroll, ScrollbarStyle};
 
 /// A single cell. Children can be any views (text, badges, buttons, ...).
 /// `weight` drives the column width allocated by the parent row.
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct TableCell {
     /// Relative width weight; columns share width proportionally.
     pub weight: u16,
@@ -47,6 +48,8 @@ impl TableCell {
     }
 }
 
+terminalui_core::view_kind!(TableCell => "table_cell");
+
 impl View for TableCell {
     fn as_any(&mut self) -> &mut dyn Any {
         self
@@ -54,10 +57,6 @@ impl View for TableCell {
 
     fn as_any_ref(&self) -> &dyn Any {
         self
-    }
-
-    fn kind(&self) -> &'static str {
-        "table_cell"
     }
 
     fn children(&self) -> &[Node] {
@@ -79,7 +78,8 @@ impl View for TableCell {
 
 /// A row of cells laid out by weight. The first composed row passed through
 /// [`Table::with_header`] renders as a styled header.
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct TableRow {
     /// Whether this row renders as the styled header.
     pub is_header: bool,
@@ -140,6 +140,8 @@ impl TableRow {
     }
 }
 
+terminalui_core::view_kind!(TableRow => "table_row");
+
 impl View for TableRow {
     fn as_any(&mut self) -> &mut dyn Any {
         self
@@ -147,10 +149,6 @@ impl View for TableRow {
 
     fn as_any_ref(&self) -> &dyn Any {
         self
-    }
-
-    fn kind(&self) -> &'static str {
-        "table_row"
     }
 
     fn outline(&self) -> Option<String> {
@@ -177,7 +175,7 @@ impl View for TableRow {
             );
         }
         for (child, cell_rect) in self.children.iter_mut().zip(rects) {
-            child.view.render(cell_rect, buf, cx, theme);
+            child.render(cell_rect, buf, cx, theme);
         }
     }
 
@@ -186,44 +184,23 @@ impl View for TableRow {
     }
 }
 
-/// Public state of the table: area, focus, selection and scroll offset.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+/// Public state of the table: area, selection and scroll offset.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct TableState {
-    /// Last rendered area, set during render.
-    pub area: Rect,
-    /// Whether the table would hold focus by the tree.
-    pub focused: bool,
     /// Index of the selected row.
     pub selected: usize,
     /// Index of the first visible row.
     pub offset: usize,
 }
 
-/// Per-instance overrides for a table. Defaults match the theme.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-pub struct TableStyle {
-    /// Selected row background. Defaults to `theme.primary`.
-    pub selected_bg: Option<Color>,
-    /// Selected row foreground. Defaults to `theme.background`.
-    pub selected_fg: Option<Color>,
-    /// Border color used for the header underline. Defaults to `theme.border`.
-    pub border: Option<Color>,
-    /// Resolve the header underline glyph from this presentation. Default
-    /// [`RenderStyle::Native`].
-    pub presentation: Option<RenderStyle>,
-    /// Scrollbar drawn when the body overflows the visible rows. Auto-hides
-    /// when everything fits. Default [`ScrollbarStyle::default()`].
-    pub scrollbar: Option<ScrollbarStyle>,
-}
-
 /// A scrollable table. Rows and cells are composed views: build
 /// [`TableRow`]s containing [`TableCell`]s and add them as children.
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Table {
-    /// Public state: area, focus, selection and scroll offset.
+    /// Public state: area, selection and scroll offset.
     pub state: TableState,
-    /// Per-instance overrides; defaults match the theme.
-    pub style: TableStyle,
     children: Vec<Node>,
     has_header: bool,
     hit_areas: Vec<Rect>,
@@ -234,22 +211,13 @@ impl Table {
     pub fn new() -> Self {
         Self {
             state: TableState {
-                area: Rect::new(0, 0, 0, 0),
-                focused: false,
                 selected: 0,
                 offset: 0,
             },
-            style: TableStyle::default(),
             children: Vec::new(),
             has_header: false,
             hit_areas: Vec::new(),
         }
-    }
-
-    /// Builder shorthand: replace the style.
-    pub fn with_style(mut self, style: TableStyle) -> Self {
-        self.style = style;
-        self
     }
 
     /// Replace the header row.
@@ -268,13 +236,11 @@ impl Table {
         let keep = if self.has_header { 1 } else { 0 };
         self.children.truncate(keep);
         self.children.extend(rows);
-        self.clamp_view();
     }
 
     /// Append body rows.
     pub fn push_row(&mut self, row: Node) {
         self.children.push(row);
-        self.clamp_view();
     }
 
     /// The highlighted body row index.
@@ -290,23 +256,23 @@ impl Table {
         }
     }
 
-    fn body_height(&self) -> usize {
+    fn body_height(&self, area: Rect) -> usize {
         let reserved = if self.has_header { 2 } else { 0 };
-        (self.state.area.height as usize).saturating_sub(reserved)
+        (area.height as usize).saturating_sub(reserved)
     }
 
-    fn clamp_view(&mut self) {
+    fn clamp_view(&mut self, area: Rect) {
         let (selected, offset) = super::scroll::clamp_view(
             self.state.selected,
             self.state.offset,
-            self.body_height(),
+            self.body_height(area),
             self.body().len(),
         );
         self.state.selected = selected;
         self.state.offset = offset;
     }
 
-    fn select(&mut self, index: usize) -> Outcome {
+    fn select(&mut self, index: usize, area: Rect) -> Outcome {
         if self.body().is_empty() {
             return Outcome::Ignored;
         }
@@ -315,7 +281,7 @@ impl Table {
             return Outcome::Ignored;
         }
         self.state.selected = index;
-        self.clamp_view();
+        self.clamp_view(area);
         Outcome::Consumed
     }
 }
@@ -326,6 +292,9 @@ impl Default for Table {
     }
 }
 
+terminalui_core::view_kind!(Table => "table");
+terminalui_core::impl_style_capabilities!(Table: Text, Scroll);
+
 impl View for Table {
     fn as_any(&mut self) -> &mut dyn Any {
         self
@@ -333,10 +302,6 @@ impl View for Table {
 
     fn as_any_ref(&self) -> &dyn Any {
         self
-    }
-
-    fn kind(&self) -> &'static str {
-        "table"
     }
 
     fn outline(&self) -> Option<String> {
@@ -357,16 +322,83 @@ impl View for Table {
     }
 
     fn render(&mut self, area: Rect, buf: &mut Buffer, cx: &mut Context, theme: &Theme) {
-        self.state.area = area;
-        self.state.focused = cx.is_focused();
+        let _focused = cx.is_focused();
         if area.width < 1 || area.height == 0 {
             return;
         }
-        self.clamp_view();
-        let selected_bg = self.style.selected_bg.unwrap_or(theme.primary);
-        let selected_fg = self.style.selected_fg.unwrap_or(theme.background);
-        let border = self.style.border.unwrap_or(theme.border);
-        let overflow = self.body().len() > self.body_height();
+        self.clamp_view(area);
+        let rules = cx.resolved_styles();
+        let color = |kind: fn(&terminalui_core::Style) -> Option<&terminalui_core::StyleColor>,
+                     fallback| {
+            rules
+                .iter()
+                .rev()
+                .find_map(|rule| kind(rule))
+                .map(|color| color.resolve(theme))
+                .unwrap_or(fallback)
+        };
+        let selected_bg = color(
+            |rule| {
+                if let terminalui_core::Style::SelectedBackground(color) = rule {
+                    Some(color)
+                } else {
+                    None
+                }
+            },
+            theme.primary,
+        );
+        let selected_fg = color(
+            |rule| {
+                if let terminalui_core::Style::SelectedForeground(color) = rule {
+                    Some(color)
+                } else {
+                    None
+                }
+            },
+            theme.background,
+        );
+        let border = rules
+            .iter()
+            .rev()
+            .find_map(|rule| match rule {
+                terminalui_core::Style::Border { color, .. } => {
+                    color.as_ref().map(|color| color.resolve(theme))
+                }
+                _ => None,
+            })
+            .unwrap_or(theme.border);
+        let presentation = rules
+            .iter()
+            .rev()
+            .find_map(|rule| match rule {
+                terminalui_core::Style::RenderPresentation(value) => Some(match value {
+                    terminalui_core::StyleRenderStyle::Native => RenderStyle::Native,
+                    terminalui_core::StyleRenderStyle::Halftone => RenderStyle::Halftone,
+                    terminalui_core::StyleRenderStyle::Braille => RenderStyle::Braille,
+                    terminalui_core::StyleRenderStyle::Ascii => RenderStyle::Ascii,
+                    terminalui_core::StyleRenderStyle::DenseAscii => RenderStyle::DenseAscii,
+                    terminalui_core::StyleRenderStyle::Numbers => RenderStyle::Numbers,
+                    terminalui_core::StyleRenderStyle::Binary => RenderStyle::Binary,
+                    terminalui_core::StyleRenderStyle::Letters => RenderStyle::Letters,
+                    terminalui_core::StyleRenderStyle::Blocks => RenderStyle::Blocks,
+                    terminalui_core::StyleRenderStyle::Squares => RenderStyle::Squares,
+                    terminalui_core::StyleRenderStyle::Lines => RenderStyle::Lines,
+                    terminalui_core::StyleRenderStyle::Dither => RenderStyle::Dither,
+                }),
+                _ => None,
+            })
+            .unwrap_or_default();
+        let scrollbar_style = rules
+            .iter()
+            .rev()
+            .find_map(|rule| match rule {
+                terminalui_core::Style::Scrollbar(styles) => {
+                    Some(ScrollbarStyle::from_styles(styles, theme))
+                }
+                _ => None,
+            })
+            .unwrap_or_default();
+        let overflow = self.body().len() > self.body_height(area);
         let row_width = if overflow {
             area.width.saturating_sub(1)
         } else {
@@ -390,10 +422,10 @@ impl View for Table {
                     break;
                 }
                 let cell = Rect::new(area.x, y, area.width, 1);
-                child.view.render(cell, buf, cx, theme);
+                child.render(cell, buf, cx, theme);
                 y = y.saturating_add(1);
                 if y < area.y + area.height {
-                    let (hairline_h, _) = self.style.presentation.unwrap_or_default().hairline();
+                    let (hairline_h, _) = presentation.hairline();
                     buf.set_string(
                         area.x,
                         y,
@@ -417,14 +449,13 @@ impl View for Table {
             if selected {
                 buf.set_style(cell, Style::default().bg(selected_bg).fg(selected_fg));
             }
-            child.view.render(cell, buf, cx, theme);
+            child.render(cell, buf, cx, theme);
             self.hit_areas.push(cell);
             body_index += 1;
             y = y.saturating_add(1);
             body_bottom = y;
         }
         if overflow && body_bottom > body_top {
-            let style = self.style.scrollbar.clone().unwrap_or_default();
             let mut scroll = Scroll::new(
                 body_bottom.saturating_sub(body_top) as usize,
                 self.body().len(),
@@ -436,36 +467,39 @@ impl View for Table {
                 1,
                 body_bottom.saturating_sub(body_top),
             );
-            render_scrollbar(buf, rail, &style, theme, &scroll);
+            render_scrollbar(buf, rail, &scrollbar_style, theme, &scroll);
         }
     }
 
     fn handle_event(&mut self, event: &InputEvent, cx: &mut Context) -> Outcome {
         let focused = cx.is_focused();
-        self.state.focused = focused;
+        let _focused = focused;
         if self.body().is_empty() {
             return Outcome::Ignored;
         }
-        let body = self.body_height().max(1);
+        let area = cx.area();
+        let body = self.body_height(area).max(1);
         match event {
             InputEvent::Key(key) => {
                 if !focused || key.kind != KeyEventKind::Press {
                     return Outcome::Ignored;
                 }
                 match key.code {
-                    KeyCode::Up => self.select(self.state.selected.saturating_sub(1)),
-                    KeyCode::Down => self.select(self.state.selected + 1),
-                    KeyCode::PageUp => self.select(self.state.selected.saturating_sub(body)),
-                    KeyCode::PageDown => self.select(self.state.selected + body),
-                    KeyCode::Home => self.select(0),
-                    KeyCode::End => self.select(self.body().len() - 1),
+                    KeyCode::Up => self.select(self.state.selected.saturating_sub(1), area),
+                    KeyCode::Down => self.select(self.state.selected + 1, area),
+                    KeyCode::PageUp => self.select(self.state.selected.saturating_sub(body), area),
+                    KeyCode::PageDown => self.select(self.state.selected + body, area),
+                    KeyCode::Home => self.select(0, area),
+                    KeyCode::End => self.select(self.body().len() - 1, area),
                     KeyCode::Enter => Outcome::Consumed,
                     _ => Outcome::Ignored,
                 }
             }
             InputEvent::Mouse(mouse) => match mouse.kind {
-                MouseEventKind::ScrollUp => self.select(self.state.selected.saturating_sub(3)),
-                MouseEventKind::ScrollDown => self.select(self.state.selected + 3),
+                MouseEventKind::ScrollUp => {
+                    self.select(self.state.selected.saturating_sub(3), area)
+                }
+                MouseEventKind::ScrollDown => self.select(self.state.selected + 3, area),
                 MouseEventKind::Down(MouseButton::Left) => {
                     let hit = self
                         .hit_areas
@@ -474,7 +508,7 @@ impl View for Table {
                     match hit {
                         Some(index) => {
                             self.state.selected = self.state.offset + index;
-                            self.clamp_view();
+                            self.clamp_view(area);
                             Outcome::Consumed
                         }
                         None => Outcome::Ignored,

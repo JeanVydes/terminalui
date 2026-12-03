@@ -3,8 +3,8 @@
 use crossterm::event::{KeyCode, KeyEventKind, MouseButton, MouseEventKind};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Style};
-use serde::Serialize;
+use ratatui::style::Style;
+use serde::{Deserialize, Serialize};
 use std::any::Any;
 
 use terminalui_core::input::InputEvent;
@@ -13,40 +13,13 @@ use terminalui_core::{Context, Outcome, View};
 
 use super::presentation::{RenderStyle, StyleTuning};
 
-/// Public state of the slider: area, focus and disabled.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct SliderState {
-    /// Last rendered area, set during render.
-    pub area: Rect,
-    /// Whether the slider would hold focus by the tree.
-    pub focused: bool,
-    /// Whether interaction is disabled.
-    pub disabled: bool,
-}
-
-/// Per-instance overrides for a slider. Defaults match the theme.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-pub struct SliderStyle {
-    /// Filled track color. Defaults to `theme.primary`.
-    pub filled: Option<Color>,
-    /// Track color. Defaults to `theme.muted`.
-    pub track: Option<Color>,
-    /// Thumb glyph color. Defaults to `theme.accent`.
-    pub thumb: Option<Color>,
-    /// Filled track color when disabled. Defaults to `theme.muted`.
-    pub disabled_fill: Option<Color>,
-}
-
 /// A horizontal slider over `[min, max]` in `step` increments. Mouse click
 /// and drag set the value from the pointer position; when focused, Left and
 /// Right step by `step` (Home/End jump to the ends, PageUp/PageDown step by
 /// ten). The host reads [`Slider::value`] every frame; there is no outbox.
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Slider {
-    /// Public state: area, focus and disabled.
-    pub state: SliderState,
-    /// Per-instance overrides; defaults match the theme.
-    pub style: SliderStyle,
     /// Which glyph set draws the track. Defaults to [`RenderStyle::Native`].
     pub presentation: RenderStyle,
     /// Shading knobs for non-`Native` track presentations.
@@ -67,12 +40,6 @@ impl Slider {
             (max - min).max(1.0) / 100.0
         };
         Self {
-            state: SliderState {
-                area: Rect::new(0, 0, 0, 0),
-                focused: false,
-                disabled: false,
-            },
-            style: SliderStyle::default(),
             presentation: RenderStyle::Native,
             tuning: StyleTuning::default(),
             min,
@@ -118,12 +85,6 @@ impl Slider {
         self
     }
 
-    /// Builder shorthand: replace the style.
-    pub fn with_style(mut self, style: SliderStyle) -> Self {
-        self.style = style;
-        self
-    }
-
     /// Builder shorthand: pick the glyph set.
     pub fn with_presentation(mut self, presentation: RenderStyle) -> Self {
         self.presentation = presentation;
@@ -136,13 +97,7 @@ impl Slider {
         self
     }
 
-    /// Builder shorthand: disable or enable interaction.
-    pub fn set_disabled(&mut self, disabled: bool) {
-        self.state.disabled = disabled;
-    }
-
-    fn value_at(&self, column: u16) -> f64 {
-        let area = self.state.area;
+    fn value_at(&self, column: u16, area: Rect) -> f64 {
         if area.width <= 1 {
             return self.max;
         }
@@ -150,8 +105,7 @@ impl Slider {
         self.min + (offset / f64::from(area.width - 1)) * (self.max - self.min)
     }
 
-    fn thumb_column(&self) -> u16 {
-        let area = self.state.area;
+    fn thumb_column(&self, area: Rect) -> u16 {
         if area.width <= 1 {
             return area.x;
         }
@@ -165,6 +119,9 @@ impl Default for Slider {
     }
 }
 
+terminalui_core::view_kind!(Slider => "slider");
+terminalui_core::impl_style_capabilities!(Slider: Surface, Text, Interaction);
+
 impl View for Slider {
     fn as_any(&mut self) -> &mut dyn Any {
         self
@@ -174,32 +131,70 @@ impl View for Slider {
         self
     }
 
-    fn kind(&self) -> &'static str {
-        "slider"
-    }
-
     fn outline(&self) -> Option<String> {
         Some(format!(
-            "value={}, min={}, max={}, disabled={}",
-            self.value, self.min, self.max, self.state.disabled
+            "value={}, min={}, max={}",
+            self.value, self.min, self.max
         ))
     }
 
     fn render(&mut self, area: Rect, buf: &mut Buffer, cx: &mut Context, theme: &Theme) {
-        self.state.area = area;
-        self.state.focused = if self.state.disabled {
-            false
+        let _focused = cx.is_focused();
+        let rules = cx.resolved_styles();
+        let style_color =
+            |kind: fn(&terminalui_core::Style) -> Option<&terminalui_core::StyleColor>,
+             fallback| {
+                rules
+                    .iter()
+                    .rev()
+                    .find_map(|rule| kind(rule))
+                    .map(|color| color.resolve(theme))
+                    .unwrap_or(fallback)
+            };
+        let fill = if cx.has_interaction(terminalui_core::InteractionState::Disabled) {
+            style_color(
+                |rule| {
+                    if let terminalui_core::Style::DisabledFill(color) = rule {
+                        Some(color)
+                    } else {
+                        None
+                    }
+                },
+                theme.muted,
+            )
         } else {
-            cx.is_focused()
+            style_color(
+                |rule| {
+                    if let terminalui_core::Style::Fill(color) = rule {
+                        Some(color)
+                    } else {
+                        None
+                    }
+                },
+                theme.primary,
+            )
         };
-        let fill = if self.state.disabled {
-            self.style.disabled_fill.unwrap_or(theme.muted)
-        } else {
-            self.style.filled.unwrap_or(theme.primary)
-        };
-        let track = self.style.track.unwrap_or(theme.muted);
-        let thumb = self.style.thumb.unwrap_or(theme.accent);
-        let thumb_x = self.thumb_column();
+        let track = style_color(
+            |rule| {
+                if let terminalui_core::Style::Track(color) = rule {
+                    Some(color)
+                } else {
+                    None
+                }
+            },
+            theme.muted,
+        );
+        let thumb = style_color(
+            |rule| {
+                if let terminalui_core::Style::Thumb(color) = rule {
+                    Some(color)
+                } else {
+                    None
+                }
+            },
+            theme.accent,
+        );
+        let thumb_x = self.thumb_column(area);
         let full = self.presentation.filled();
         let empty = self.presentation.empty();
         let shaded = self.presentation != RenderStyle::Native;
@@ -235,31 +230,26 @@ impl View for Slider {
     }
 
     fn handle_event(&mut self, event: &InputEvent, cx: &mut Context) -> Outcome {
-        self.state.focused = if self.state.disabled {
-            false
-        } else {
-            cx.is_focused()
-        };
-        if self.state.disabled {
+        let _focused = cx.is_focused();
+        if cx.has_interaction(terminalui_core::InteractionState::Disabled) {
             return Outcome::Ignored;
         }
         if let InputEvent::Mouse(mouse) = event {
-            let inside = mouse.column >= self.state.area.x
-                && mouse.column < self.state.area.x.saturating_add(self.state.area.width)
-                && mouse.row >= self.state.area.y
-                && mouse.row < self.state.area.y.saturating_add(self.state.area.height);
+            let inside = mouse.column >= cx.area().x
+                && mouse.column < cx.area().x.saturating_add(cx.area().width)
+                && mouse.row >= cx.area().y
+                && mouse.row < cx.area().y.saturating_add(cx.area().height);
             match mouse.kind {
                 MouseEventKind::Down(MouseButton::Left) if inside => {
-                    let value = self.value_at(mouse.column);
+                    let value = self.value_at(mouse.column, cx.area());
                     self.set_value(value);
                     return Outcome::Consumed;
                 }
                 MouseEventKind::Drag(MouseButton::Left)
-                    if mouse.column >= self.state.area.x
-                        && mouse.column
-                            < self.state.area.x.saturating_add(self.state.area.width) =>
+                    if mouse.column >= cx.area().x
+                        && mouse.column < cx.area().x.saturating_add(cx.area().width) =>
                 {
-                    let value = self.value_at(mouse.column);
+                    let value = self.value_at(mouse.column, cx.area());
                     self.set_value(value);
                     return Outcome::Consumed;
                 }
@@ -267,7 +257,7 @@ impl View for Slider {
             }
             return Outcome::Ignored;
         }
-        if !self.state.focused {
+        if !cx.focused() {
             return Outcome::Ignored;
         }
         let InputEvent::Key(key) = event else {
@@ -306,7 +296,7 @@ impl View for Slider {
     }
 
     fn focusable(&self) -> bool {
-        !self.state.disabled
+        true
     }
 
     fn activate(&mut self, _cx: &Context) -> bool {

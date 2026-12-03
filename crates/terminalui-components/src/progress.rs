@@ -3,8 +3,8 @@ use std::time::Duration;
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Style};
-use serde::Serialize;
+use ratatui::style::Style;
+use serde::{Deserialize, Serialize};
 use std::any::Any;
 
 use terminalui_core::input::InputEvent;
@@ -15,29 +15,18 @@ use super::layout::{row, Align};
 use super::presentation::{RenderStyle, StyleTuning};
 
 /// Public state of the bar: area, eased value and elapsed time.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct ProgressState {
-    /// Last rendered area, set during render.
-    pub area: Rect,
     /// Eased value in 0.0..=1.0 for smooth rendering.
     pub value: f64,
     /// Milliseconds elapsed since the bar was created.
     pub elapsed: Duration,
 }
 
-/// Per-instance overrides for a progress bar. Defaults match the theme.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-pub struct ProgressStyle {
-    /// Filled cell color. Defaults to `theme.primary`.
-    pub fill: Option<Color>,
-    /// Empty track color. Defaults to `theme.muted`.
-    pub track: Option<Color>,
-    /// Milliseconds between indeterminate sweep frames.
-    pub interval_ms: Option<u64>,
-}
-
 /// A progress bar: determinate fill or an indeterminate sweeping band.
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Progress {
     /// Target value in 0.0..=1.0. The bar animates toward this smoothly.
     pub value: f64,
@@ -48,8 +37,6 @@ pub struct Progress {
     /// Shading knobs for non-`Native` presentations. Defaults to a 4-level
     /// halftone ramp at neutral contrast.
     pub tuning: StyleTuning,
-    /// Per-instance overrides; defaults match the theme.
-    pub style: ProgressStyle,
     /// Public state: area, eased value and elapsed time.
     pub state: ProgressState,
     children: Vec<Node>,
@@ -79,9 +66,7 @@ impl Progress {
             indeterminate,
             presentation: RenderStyle::Native,
             tuning: StyleTuning::default(),
-            style: ProgressStyle::default(),
             state: ProgressState {
-                area: Rect::new(0, 0, 0, 0),
                 value: value.clamp(0.0, 1.0),
                 elapsed: Duration::ZERO,
             },
@@ -113,14 +98,8 @@ impl Progress {
         self
     }
 
-    /// Builder shorthand: replace the style.
-    pub fn with_style(mut self, style: ProgressStyle) -> Self {
-        self.style = style;
-        self
-    }
-
-    fn sweep_window(&self, width: u16) -> (u16, u16) {
-        let interval = self.style.interval_ms.unwrap_or(60) as u128;
+    fn sweep_window(&self, width: u16, interval_ms: u64) -> (u16, u16) {
+        let interval = interval_ms as u128;
         let phase = (self.state.elapsed.as_millis() / interval.max(1)) % (width as u128 + 8);
         let center = phase as u16;
         let half = (width / 6).max(1);
@@ -143,6 +122,9 @@ impl Progress {
     }
 }
 
+terminalui_core::view_kind!(Progress => "progress");
+terminalui_core::impl_style_capabilities!(Progress: Surface, Text);
+
 impl View for Progress {
     fn as_any(&mut self) -> &mut dyn Any {
         self
@@ -150,10 +132,6 @@ impl View for Progress {
 
     fn as_any_ref(&self) -> &dyn Any {
         self
-    }
-
-    fn kind(&self) -> &'static str {
-        "progress"
     }
 
     fn outline(&self) -> Option<String> {
@@ -173,9 +151,31 @@ impl View for Progress {
     }
 
     fn render(&mut self, area: Rect, buf: &mut Buffer, cx: &mut Context, theme: &Theme) {
-        self.state.area = area;
-        let fill = self.style.fill.unwrap_or(theme.primary);
-        let track = self.style.track.unwrap_or(theme.muted);
+        let rules = cx.resolved_styles();
+        let fill = rules
+            .iter()
+            .rev()
+            .find_map(|rule| match rule {
+                terminalui_core::Style::Fill(value) => Some(value.resolve(theme)),
+                _ => None,
+            })
+            .unwrap_or(theme.primary);
+        let track = rules
+            .iter()
+            .rev()
+            .find_map(|rule| match rule {
+                terminalui_core::Style::Track(value) => Some(value.resolve(theme)),
+                _ => None,
+            })
+            .unwrap_or(theme.muted);
+        let interval_ms = rules
+            .iter()
+            .rev()
+            .find_map(|rule| match rule {
+                terminalui_core::Style::IntervalMilliseconds(value) => Some((*value).max(1) as u64),
+                _ => None,
+            })
+            .unwrap_or(60);
         let full = self.presentation.filled();
         let empty = self.presentation.empty();
         let shaded = self.presentation != RenderStyle::Native;
@@ -205,7 +205,7 @@ impl View for Progress {
         for offset in 0..bar_width {
             let x = bar_x + offset;
             let is_filled = if self.indeterminate {
-                let (start, end) = self.sweep_window(bar_width);
+                let (start, end) = self.sweep_window(bar_width, interval_ms);
                 offset >= start && offset < end
             } else {
                 offset < filled
@@ -252,7 +252,7 @@ impl View for Progress {
             self.state.value = target;
         }
         for child in &mut self.children {
-            child.view.tick(delta, cx);
+            child.tick(delta, cx);
         }
     }
 }

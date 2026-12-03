@@ -3,7 +3,7 @@ use crossterm::event::{KeyCode, KeyEventKind};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::any::Any;
 
 use terminalui_core::input::InputEvent;
@@ -15,17 +15,11 @@ use super::input::Input;
 
 const ERROR_SLOT: &str = "error";
 
-/// Per-instance overrides for a form. Defaults match the theme.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-pub struct FormStyle {
-    /// Rows between fields. Default 1.
-    pub field_gap: Option<u16>,
-}
-
 /// A single validated field. Its children are composed: a [`Text`] label and
 /// an [`Input`] control, with an optional error [`Text`] inserted at render
 /// time when validation fails.
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct FormField {
     /// Key used in the `Submitted` payload.
     pub name: String,
@@ -110,6 +104,8 @@ impl FormField {
     }
 }
 
+terminalui_core::view_kind!(FormField => "form_field");
+
 impl View for FormField {
     fn as_any(&mut self) -> &mut dyn Any {
         self
@@ -117,10 +113,6 @@ impl View for FormField {
 
     fn as_any_ref(&self) -> &dyn Any {
         self
-    }
-
-    fn kind(&self) -> &'static str {
-        "form_field"
     }
 
     fn outline(&self) -> Option<String> {
@@ -186,7 +178,7 @@ impl View for FormField {
             if child.id == ERROR_SLOT {
                 buf.set_style(cell, Style::default().fg(theme.destructive));
             }
-            child.view.render(cell, buf, cx, theme);
+            child.render(cell, buf, cx, theme);
             if has_label && index == 0 && self.required {
                 let label_width = child.view.measure().map(|(width, _)| width).unwrap_or(0);
                 let marker_x = cell.x + label_width + 1;
@@ -205,10 +197,9 @@ impl View for FormField {
 
 /// A stack of [`FormField`] views. Tab and BackTab move between fields
 /// (handled by the tree). Enter submits.
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Form {
-    /// Per-instance overrides; defaults match the theme.
-    pub style: FormStyle,
     children: Vec<Node>,
     submitted: Option<Vec<(String, String)>>,
 }
@@ -229,16 +220,9 @@ impl Form {
     /// Compose a form from [`FormField`] nodes.
     pub fn new(fields: Vec<Node>) -> Self {
         Self {
-            style: FormStyle::default(),
             children: fields,
             submitted: None,
         }
-    }
-
-    /// Builder shorthand: replace the style.
-    pub fn with_style(mut self, style: FormStyle) -> Self {
-        self.style = style;
-        self
     }
 
     /// Values in field order.
@@ -300,11 +284,10 @@ impl Form {
     pub fn take_submitted(&mut self) -> Option<Vec<(String, String)>> {
         self.submitted.take()
     }
-
-    fn field_gap(&self) -> u16 {
-        self.style.field_gap.unwrap_or(1)
-    }
 }
+
+terminalui_core::view_kind!(Form => "form");
+terminalui_core::impl_style_capabilities!(Form: Text);
 
 impl View for Form {
     fn as_any(&mut self) -> &mut dyn Any {
@@ -313,10 +296,6 @@ impl View for Form {
 
     fn as_any_ref(&self) -> &dyn Any {
         self
-    }
-
-    fn kind(&self) -> &'static str {
-        "form"
     }
 
     fn children(&self) -> &[Node] {
@@ -328,7 +307,17 @@ impl View for Form {
     }
 
     fn render(&mut self, area: Rect, buf: &mut Buffer, cx: &mut Context, theme: &Theme) {
-        let gap = self.field_gap();
+        let gap = cx
+            .resolved_styles()
+            .iter()
+            .rev()
+            .find_map(|rule| match rule {
+                terminalui_core::Style::FieldGap(value) => {
+                    Some((*value).clamp(0, u16::MAX as i64) as u16)
+                }
+                _ => None,
+            })
+            .unwrap_or(1);
         let mut y = area.y;
         let bottom = area.y + area.height;
         for child in &mut self.children {
@@ -343,7 +332,7 @@ impl View for Form {
                 .min(bottom - y)
                 .max(1);
             let cell = Rect::new(area.x, y, area.width, height);
-            child.view.render(cell, buf, cx, theme);
+            child.render(cell, buf, cx, theme);
             y = y.saturating_add(height + gap);
         }
     }

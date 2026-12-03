@@ -15,7 +15,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Line;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use unicode_width::UnicodeWidthStr;
 
 use terminalui_core::input::InputEvent;
@@ -23,23 +23,23 @@ use terminalui_core::theme::Theme;
 use terminalui_core::{Context, Outcome, View};
 
 /// A block of ratatui lines, painted as one terminalui view.
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct RichText {
     /// The lines, in display order.
-    #[serde(skip)]
+    #[serde(with = "line_serde")]
     pub lines: Vec<Line<'static>>,
     /// Indent applied to every line, in cells.
     pub indent: u16,
     /// Clickable ranges in rendered cell columns.
     pub links: Vec<RichTextLink>,
-    #[serde(skip)]
     hit_areas: Vec<LinkHitArea>,
-    #[serde(skip)]
     activated_link: Option<String>,
 }
 
 /// Clickable range on a line, using zero-based line and cell columns.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct RichTextLink {
     /// Zero-based line in [`RichText::lines`].
     pub line: usize,
@@ -51,7 +51,80 @@ pub struct RichTextLink {
     pub target: String,
 }
 
-#[derive(Debug, Clone)]
+mod line_serde {
+    use ratatui::layout::Alignment;
+    use ratatui::style::Style;
+    use ratatui::text::{Line, Span};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct SpanData {
+        content: String,
+        style: Style,
+    }
+    #[derive(Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct LineData {
+        style: Style,
+        alignment: Option<Align>,
+        spans: Vec<SpanData>,
+    }
+    #[derive(Serialize, Deserialize)]
+    enum Align {
+        Left,
+        Center,
+        Right,
+    }
+
+    pub fn serialize<S: Serializer>(lines: &[Line<'static>], s: S) -> Result<S::Ok, S::Error> {
+        let data: Vec<LineData> = lines
+            .iter()
+            .map(|l| LineData {
+                style: l.style,
+                alignment: l.alignment.map(|a| match a {
+                    Alignment::Left => Align::Left,
+                    Alignment::Center => Align::Center,
+                    Alignment::Right => Align::Right,
+                }),
+                spans: l
+                    .spans
+                    .iter()
+                    .map(|p| SpanData {
+                        content: p.content.to_string(),
+                        style: p.style,
+                    })
+                    .collect(),
+            })
+            .collect();
+        data.serialize(s)
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Line<'static>>, D::Error> {
+        let data = Vec::<LineData>::deserialize(d)?;
+        Ok(data
+            .into_iter()
+            .map(|l| Line {
+                style: l.style,
+                alignment: l.alignment.map(|a| match a {
+                    Align::Left => Alignment::Left,
+                    Align::Center => Alignment::Center,
+                    Align::Right => Alignment::Right,
+                }),
+                spans: l
+                    .spans
+                    .into_iter()
+                    .map(|p| Span {
+                        content: p.content.into(),
+                        style: p.style,
+                    })
+                    .collect(),
+            })
+            .collect())
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct LinkHitArea {
     area: Rect,
     target: String,
@@ -109,6 +182,8 @@ impl RichText {
     }
 }
 
+terminalui_core::view_kind!(RichText => "rich_text");
+
 impl View for RichText {
     fn as_any(&mut self) -> &mut dyn Any {
         self
@@ -116,10 +191,6 @@ impl View for RichText {
 
     fn as_any_ref(&self) -> &dyn Any {
         self
-    }
-
-    fn kind(&self) -> &'static str {
-        "rich_text"
     }
 
     fn measure(&self) -> Option<(u16, u16)> {

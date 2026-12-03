@@ -3,7 +3,7 @@
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::context::Context;
 use crate::input::InputEvent;
@@ -13,7 +13,8 @@ use crate::theme::Theme;
 use crate::view::View;
 
 /// Styling for a [`Text`] leaf.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct TextStyle {
     /// Text color.
     pub foreground: Option<Color>,
@@ -41,7 +42,8 @@ impl TextStyle {
 }
 
 /// Plain text as a view leaf.
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Text {
     content: String,
     style: TextStyle,
@@ -110,16 +112,14 @@ impl Text {
     }
 }
 
+crate::view_kind!(Text => "text");
+
 impl View for Text {
     fn as_any(&mut self) -> &mut dyn std::any::Any {
         self
     }
     fn as_any_ref(&self) -> &dyn std::any::Any {
         self
-    }
-
-    fn kind(&self) -> &'static str {
-        "text"
     }
 
     fn outline(&self) -> Option<String> {

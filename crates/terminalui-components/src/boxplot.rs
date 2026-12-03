@@ -10,7 +10,7 @@ use std::any::Any;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use terminalui_core::input::InputEvent;
 use terminalui_core::outline::quoted;
@@ -25,7 +25,8 @@ const VALUE_COLUMN: u16 = 9;
 
 /// One horizontal box: whisker range, quartiles, median and optional
 /// outliers. Values are kept ordered on construction.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct BoxPlotRow {
     /// Lowest whisker value.
     pub low: f64,
@@ -93,38 +94,11 @@ impl BoxPlotRow {
     }
 }
 
-/// Public state of the plot: the last rendered area.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
-pub struct BoxPlotState {
-    /// Last rendered area, set during render.
-    pub area: Rect,
-}
-
-/// Per-instance overrides for a box plot. Defaults match the theme.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-pub struct BoxPlotStyle {
-    /// Axis, grid and tick color. Defaults to `theme.muted`.
-    pub axis: Option<Color>,
-    /// Default box and whisker color. Defaults to `theme.primary`.
-    pub band: Option<Color>,
-    /// Median rail color. Defaults to `theme.foreground`.
-    pub median: Option<Color>,
-    /// Whisker and cap color. Defaults to the row color.
-    pub whisker: Option<Color>,
-    /// Outlier dot color. Defaults to `theme.warning`.
-    pub outlier: Option<Color>,
-    /// `p50` readout color. Defaults to `theme.foreground`.
-    pub value: Option<Color>,
-}
-
 /// A horizontal box plot. The host owns the samples; this view owns where
 /// the boxes, whiskers, medians, outliers, grid and labels land.
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct BoxPlot {
-    /// Last rendered area, set during render.
-    pub state: BoxPlotState,
-    /// Per-instance overrides; defaults match the theme.
-    pub style: BoxPlotStyle,
     /// Which glyph set paints the boxes. Defaults to [`RenderStyle::Native`].
     pub presentation: RenderStyle,
     /// Shading knobs for non-`Native` presentations.
@@ -134,15 +108,14 @@ pub struct BoxPlot {
     #[serde(rename = "children")]
     labels: Vec<Node>,
     domain: Option<(f64, f64)>,
-    unit: Option<&'static str>,
+    /// Axis unit suffix. Owned so the view round-trips through JSON.
+    unit: Option<String>,
 }
 
 impl BoxPlot {
     /// Creates an empty plot with no rows.
     pub fn new() -> Self {
         Self {
-            state: BoxPlotState::default(),
-            style: BoxPlotStyle::default(),
             presentation: RenderStyle::default(),
             tuning: StyleTuning::default(),
             rows: Vec::new(),
@@ -173,8 +146,8 @@ impl BoxPlot {
     }
 
     /// Unit suffix drawn at the end of the axis, e.g. `"ms"`.
-    pub fn with_unit(mut self, unit: &'static str) -> Self {
-        self.unit = Some(unit);
+    pub fn with_unit(mut self, unit: impl Into<String>) -> Self {
+        self.unit = Some(unit.into());
         self
     }
 
@@ -187,12 +160,6 @@ impl BoxPlot {
     /// Builder shorthand: set the shading knobs for non-`Native` presentations.
     pub fn with_tuning(mut self, tuning: StyleTuning) -> Self {
         self.tuning = tuning;
-        self
-    }
-
-    /// Builder shorthand: replace the style.
-    pub fn with_style(mut self, style: BoxPlotStyle) -> Self {
-        self.style = style;
         self
     }
 
@@ -282,6 +249,9 @@ impl Default for BoxPlot {
     }
 }
 
+terminalui_core::view_kind!(BoxPlot => "box_plot");
+terminalui_core::impl_style_capabilities!(BoxPlot: Surface, Text);
+
 impl View for BoxPlot {
     fn as_any(&mut self) -> &mut dyn Any {
         self
@@ -289,10 +259,6 @@ impl View for BoxPlot {
 
     fn as_any_ref(&self) -> &dyn Any {
         self
-    }
-
-    fn kind(&self) -> &'static str {
-        "box_plot"
     }
 
     fn outline(&self) -> Option<String> {
@@ -315,7 +281,6 @@ impl View for BoxPlot {
     }
 
     fn render(&mut self, area: Rect, buf: &mut Buffer, cx: &mut Context, theme: &Theme) {
-        self.state.area = area;
         buf.set_style(area, Style::default().bg(theme.background));
         if area.width < 24 || area.height < 4 {
             return;
@@ -323,8 +288,14 @@ impl View for BoxPlot {
         let Some(geometry) = self.geometry(area) else {
             return;
         };
-        let colors = PlotColors::resolve(&self.style, theme);
-        draw_axis(&geometry, self.presentation, self.unit, &colors, buf);
+        let colors = PlotColors::resolve(&cx.resolved_styles(), theme);
+        draw_axis(
+            &geometry,
+            self.presentation,
+            self.unit.as_deref(),
+            &colors,
+            buf,
+        );
         let tuning = self.tuning;
         for (index, row) in self.rows.iter().enumerate() {
             if index as u16 >= geometry.visible {
@@ -383,14 +354,77 @@ struct PlotColors {
 }
 
 impl PlotColors {
-    fn resolve(style: &BoxPlotStyle, theme: &Theme) -> Self {
+    fn resolve(styles: &[&terminalui_core::Style], theme: &Theme) -> Self {
+        let color =
+            |select: fn(&terminalui_core::Style) -> Option<&terminalui_core::StyleColor>,
+             fallback| {
+                styles
+                    .iter()
+                    .rev()
+                    .find_map(|style| select(style).map(|value| value.resolve(theme)))
+                    .unwrap_or(fallback)
+            };
         Self {
-            axis: style.axis.unwrap_or(theme.muted),
-            band: style.band.unwrap_or(theme.primary),
-            median: style.median.unwrap_or(theme.foreground),
-            whisker: style.whisker.unwrap_or(theme.muted),
-            outlier: style.outlier.unwrap_or(theme.warning),
-            value: style.value.unwrap_or(theme.foreground),
+            axis: color(
+                |style| {
+                    if let terminalui_core::Style::Axis(value) = style {
+                        Some(value)
+                    } else {
+                        None
+                    }
+                },
+                theme.muted,
+            ),
+            band: color(
+                |style| {
+                    if let terminalui_core::Style::Band(value) = style {
+                        Some(value)
+                    } else {
+                        None
+                    }
+                },
+                theme.primary,
+            ),
+            median: color(
+                |style| {
+                    if let terminalui_core::Style::Median(value) = style {
+                        Some(value)
+                    } else {
+                        None
+                    }
+                },
+                theme.foreground,
+            ),
+            whisker: color(
+                |style| {
+                    if let terminalui_core::Style::Whisker(value) = style {
+                        Some(value)
+                    } else {
+                        None
+                    }
+                },
+                theme.muted,
+            ),
+            outlier: color(
+                |style| {
+                    if let terminalui_core::Style::Outlier(value) = style {
+                        Some(value)
+                    } else {
+                        None
+                    }
+                },
+                theme.warning,
+            ),
+            value: color(
+                |style| {
+                    if let terminalui_core::Style::Value(value) = style {
+                        Some(value)
+                    } else {
+                        None
+                    }
+                },
+                theme.foreground,
+            ),
         }
     }
 }
@@ -398,7 +432,7 @@ impl PlotColors {
 fn draw_axis(
     geometry: &PlotGeometry,
     presentation: RenderStyle,
-    unit: Option<&'static str>,
+    unit: Option<&str>,
     colors: &PlotColors,
     buf: &mut Buffer,
 ) {

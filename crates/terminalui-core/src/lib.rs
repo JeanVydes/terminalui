@@ -44,8 +44,13 @@
 //! readable representation of the tree: every public and private field a
 //! view owns is serialized, children included. [`Tree::inspect_outline`]
 //! produces a compact tree-shaped outline for agents and logs.
+//!
+//! Restore core views with [`Tree::from_json`]. Register component and custom
+//! view decoders in [`ViewRegistry`] and use [`Tree::from_json_with_registry`]
+//! when the tree contains non-core kinds.
 
 pub mod context;
+mod decode_error;
 pub mod input;
 mod node;
 mod osc52;
@@ -54,20 +59,51 @@ pub mod outline;
 mod pane;
 mod spacer;
 mod stack;
+mod style_kind;
+pub mod styled_node;
+pub mod styles;
 mod text;
 pub mod theme;
 mod tree;
 mod view;
+mod view_json;
 
 pub use context::Context;
+pub use decode_error::TreeDecodeError;
 pub use input::InputEvent;
-pub use node::{node, Node};
+pub use node::{node, Node, NodeState};
 pub use osc52::write as osc52_write;
 pub use outcome::Outcome;
 pub use pane::Pane;
 pub use spacer::Spacer;
 pub use stack::{Stack, StackDirection};
+pub use style_kind::StyleKind;
+pub use styled_node::{
+    styled_node, BorderStylesExt, HasStyleCapabilities, InteractionStylesExt, ScrollStylesExt,
+    StyleCapability, StyledNode, SurfaceStylesExt, TextStylesExt,
+};
+pub use styles::{
+    BorderKind, CornerRadius, CursorMode, CursorShape, InteractionState, Presentation, Style,
+    StyleColor, StyleEasing, StyleGlyph, StyleRenderStyle, Styles, ThemeColor, Visibility,
+};
 pub use text::{clip, Text, TextStyle};
 pub use theme::Theme;
 pub use tree::Tree;
 pub use view::View;
+pub use view_json::{decode_view, registered_kinds, ViewJson, ViewRegistration};
+
+pub mod prelude {
+    pub use crate::styles::{
+        BorderKind, CornerRadius, InteractionState, Style, StyleColor, ThemeColor,
+    };
+    pub use crate::{
+        node, styled_node, BorderStylesExt, HasStyleCapabilities, InteractionStylesExt,
+        ScrollStylesExt, StyleCapability, StyleKind, StyledNode, SurfaceStylesExt, TextStylesExt,
+    };
+}
+
+#[doc(hidden)]
+pub use inventory;
+
+#[doc(hidden)]
+pub use serde_json;

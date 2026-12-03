@@ -6,7 +6,7 @@ use crossterm::event::{KeyCode, KeyEventKind, MouseButton, MouseEventKind};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::Style;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::any::Any;
 
 use terminalui_core::input::InputEvent;
@@ -17,38 +17,31 @@ use super::chrome::{draw_box, Chrome, Padding};
 use super::icons::Icon;
 use super::layout::{row, Align};
 use super::menu::{
-    first_selectable, next_selectable, popup_height, popup_width, render_row, row_colors,
-    MenuEntry, MenuStyle,
+    first_selectable, next_selectable, popup_height, popup_width, render_row, row_colors, MenuEntry,
 };
 use super::scroll::{render_scrollbar, Scroll};
 
 const MAX_VISIBLE: usize = 8;
 
-/// Public state of the menu: area, focus, open, highlight and disabled.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+/// Public state of the menu: open, highlight and offset.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct MenuState {
-    /// Last rendered area, set during render.
-    pub area: Rect,
-    /// Whether the menu would hold focus by the tree.
-    pub focused: bool,
     /// Whether the popup is open.
     pub open: bool,
     /// Index of the highlighted entry.
     pub highlight: usize,
     /// First visible entry when the popup overflows.
     pub offset: usize,
-    /// Whether interaction is disabled.
-    pub disabled: bool,
 }
 
 /// A button-like trigger that opens a list of actions underneath it.
 /// Activation is reported through [`DropdownMenu::take_activated`].
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct DropdownMenu {
-    /// Public state: area, focus, open, highlight and disabled.
+    /// Public state: open, highlight and offset.
     pub state: MenuState,
-    /// Per-instance overrides; defaults match the theme.
-    pub style: MenuStyle,
     /// The entries shown in the popup, in order.
     pub items: Vec<MenuEntry>,
     trigger: Vec<Node>,
@@ -62,14 +55,10 @@ impl DropdownMenu {
     pub fn new(children: Vec<Node>) -> Self {
         Self {
             state: MenuState {
-                area: Rect::new(0, 0, 0, 0),
-                focused: false,
                 open: false,
                 highlight: 0,
                 offset: 0,
-                disabled: false,
             },
-            style: MenuStyle::default(),
             items: Vec::new(),
             trigger: children,
             activated: None,
@@ -90,18 +79,6 @@ impl DropdownMenu {
     pub fn with_items(mut self, items: Vec<MenuEntry>) -> Self {
         self.items = items;
         self.state.highlight = first_selectable(&self.items).unwrap_or(0);
-        self
-    }
-
-    /// Builder shorthand: replace the style.
-    pub fn with_style(mut self, style: MenuStyle) -> Self {
-        self.style = style;
-        self
-    }
-
-    /// Builder shorthand: disable or enable interaction.
-    pub fn with_disabled(mut self, disabled: bool) -> Self {
-        self.state.disabled = disabled;
         self
     }
 
@@ -172,6 +149,8 @@ impl Default for DropdownMenu {
     }
 }
 
+terminalui_core::view_kind!(DropdownMenu => "dropdown_menu");
+
 impl View for DropdownMenu {
     fn as_any(&mut self) -> &mut dyn Any {
         self
@@ -181,14 +160,10 @@ impl View for DropdownMenu {
         self
     }
 
-    fn kind(&self) -> &'static str {
-        "dropdown_menu"
-    }
-
     fn outline(&self) -> Option<String> {
         Some(format!(
-            "open={}, highlight={}, disabled={}",
-            self.state.open, self.state.highlight, self.state.disabled
+            "open={}, highlight={}",
+            self.state.open, self.state.highlight
         ))
     }
 
@@ -205,16 +180,23 @@ impl View for DropdownMenu {
     }
 
     fn render(&mut self, area: Rect, buf: &mut Buffer, cx: &mut Context, theme: &Theme) {
-        self.state.focused = !self.state.disabled && cx.is_focused();
-        self.state.area = area;
+        let _focused = cx.is_focused();
         if area.width == 0 || area.height == 0 {
             return;
         }
-        let background = self.style.background.unwrap_or(theme.background);
+        let background = cx
+            .resolved_styles()
+            .iter()
+            .rev()
+            .find_map(|rule| match rule {
+                terminalui_core::Style::Background(color) => Some(color.resolve(theme)),
+                _ => None,
+            })
+            .unwrap_or(theme.background);
         let trigger_chrome = Chrome {
             background: Some(background),
-            border: self.style.border.or(Some(super::chrome::Border::default())),
-            radius: self.style.radius,
+            border: Some(super::chrome::Border::default()),
+            radius: super::chrome::Radius::None,
             padding: Padding::default(),
             border_gradient: None,
             fill_gradient: None,
@@ -241,11 +223,11 @@ impl View for DropdownMenu {
             return;
         }
         let popup = self.popup_rect(buf.area);
-        let popup_chrome = super::menu::popup_chrome(&self.style, theme);
+        let popup_chrome = super::menu::popup_chrome(cx, theme);
         let popup_inner = draw_box(buf, popup, &popup_chrome, theme);
         let visible = (popup_inner.height as usize).min(self.items.len());
         self.clamp_offset();
-        let colors = row_colors(&self.style, theme);
+        let colors = row_colors(theme, cx);
         self.item_hits.clear();
         for visible_index in 0..visible {
             let index = self.state.offset + visible_index;
@@ -259,7 +241,7 @@ impl View for DropdownMenu {
                 .push(Rect::new(popup_inner.x, y, popup_inner.width, 1));
         }
         if self.items.len() > MAX_VISIBLE {
-            let style = self.style.scrollbar.clone().unwrap_or_default();
+            let style = super::scroll::ScrollbarStyle::from_styles(cx.styles(), theme);
             let mut scroll = Scroll::new(visible, self.items.len());
             scroll.offset = self.state.offset;
             render_scrollbar(buf, popup_inner, &style, theme, &scroll);
@@ -267,13 +249,13 @@ impl View for DropdownMenu {
     }
 
     fn handle_event(&mut self, event: &InputEvent, cx: &mut Context) -> Outcome {
-        self.state.focused = !self.state.disabled && cx.is_focused();
-        if self.state.disabled {
+        let _focused = cx.is_focused();
+        if cx.has_interaction(terminalui_core::InteractionState::Disabled) {
             return Outcome::Ignored;
         }
         match event {
             InputEvent::Key(key) => {
-                if !self.state.focused || key.kind != KeyEventKind::Press {
+                if !cx.focused() || key.kind != KeyEventKind::Press {
                     return Outcome::Ignored;
                 }
                 match key.code {
@@ -355,13 +337,10 @@ impl View for DropdownMenu {
     }
 
     fn focusable(&self) -> bool {
-        !self.state.disabled
+        true
     }
 
     fn activate(&mut self, _cx: &Context) -> bool {
-        if self.state.disabled {
-            return false;
-        }
         if self.state.open {
             let index = self.state.highlight;
             self.activate(index);

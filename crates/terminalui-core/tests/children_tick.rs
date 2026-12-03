@@ -10,10 +10,13 @@ use terminalui_core::input::InputEvent;
 use terminalui_core::theme::Theme;
 use terminalui_core::{node, Context, Outcome, Stack, Tree, View};
 
-#[derive(Default, serde::Serialize)]
+#[derive(Default, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
 struct TickProbe {
     ticks: u32,
 }
+
+terminalui_core::view_kind!(TickProbe => "tick_probe");
 
 impl View for TickProbe {
     fn as_any(&mut self) -> &mut dyn std::any::Any {

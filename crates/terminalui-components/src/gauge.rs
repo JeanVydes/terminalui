@@ -5,7 +5,7 @@
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::any::Any;
 
 use terminalui_core::input::InputEvent;
@@ -17,35 +17,19 @@ use super::layout::{row, Align};
 use super::presentation::{RenderStyle, StyleTuning};
 
 /// Public state of the gauge: the last rendered area.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct GaugeState {
-    /// Last rendered area, set during render.
-    pub area: Rect,
-}
-
-/// Per-instance overrides for a gauge. Defaults match the theme.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
-pub struct GaugeStyle {
-    /// Filled cells color. Defaults to `theme.primary`.
-    pub fill: Option<Color>,
-    /// Empty track color. Defaults to `theme.muted`.
-    pub track: Option<Color>,
-    /// Fill color once `warn_above` is reached. Defaults to `theme.warning`.
-    pub warn: Option<Color>,
-    /// Threshold in 0..=1 at which the fill turns warn-colored.
-    pub warn_above: Option<f64>,
-}
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct GaugeState {}
 
 /// A horizontal bar gauge over `0.0..=1.0`. Compose a caption (label,
 /// units) as children; they render in the row above the bar.
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Gauge {
     /// Target fraction, clamped to 0..=1.
     pub value: f64,
     /// Public state: the last rendered area.
     pub state: GaugeState,
-    /// Per-instance overrides; defaults match the theme.
-    pub style: GaugeStyle,
     /// Which glyph set paints the bar. Defaults to [`RenderStyle::Native`].
     pub presentation: RenderStyle,
     /// Shading knobs for non-`Native` presentations.
@@ -58,10 +42,7 @@ impl Gauge {
     pub fn new(value: f64) -> Self {
         Self {
             value: value.clamp(0.0, 1.0),
-            state: GaugeState {
-                area: Rect::new(0, 0, 0, 0),
-            },
-            style: GaugeStyle::default(),
+            state: GaugeState {},
             presentation: RenderStyle::Native,
             tuning: StyleTuning::default(),
             children: Vec::new(),
@@ -71,12 +52,6 @@ impl Gauge {
     /// Builder shorthand: set the value; clamped to `0.0..=1.0`.
     pub fn with_value(mut self, value: f64) -> Self {
         self.value = value.clamp(0.0, 1.0);
-        self
-    }
-
-    /// Builder shorthand: replace the style.
-    pub fn with_style(mut self, style: GaugeStyle) -> Self {
-        self.style = style;
         self
     }
 
@@ -105,6 +80,9 @@ impl Default for Gauge {
     }
 }
 
+terminalui_core::view_kind!(Gauge => "gauge");
+terminalui_core::impl_style_capabilities!(Gauge: Surface, Text);
+
 impl View for Gauge {
     fn as_any(&mut self) -> &mut dyn Any {
         self
@@ -112,10 +90,6 @@ impl View for Gauge {
 
     fn as_any_ref(&self) -> &dyn Any {
         self
-    }
-
-    fn kind(&self) -> &'static str {
-        "gauge"
     }
 
     fn outline(&self) -> Option<String> {
@@ -139,7 +113,6 @@ impl View for Gauge {
     }
 
     fn render(&mut self, area: Rect, buf: &mut Buffer, cx: &mut Context, theme: &Theme) {
-        self.state.area = area;
         if area.width == 0 || area.height == 0 {
             return;
         }
@@ -152,17 +125,57 @@ impl View for Gauge {
         if bar_y >= area.y + area.height {
             return;
         }
-        let warn = self
-            .style
-            .warn_above
+        let rules = cx.resolved_styles();
+        let style_color =
+            |select: fn(&terminalui_core::Style) -> Option<&terminalui_core::StyleColor>,
+             fallback: Color| {
+                rules
+                    .iter()
+                    .rev()
+                    .find_map(|rule| select(rule))
+                    .map(|color| color.resolve(theme))
+                    .unwrap_or(fallback)
+            };
+        let warn_above = rules.iter().rev().find_map(|rule| match rule {
+            terminalui_core::Style::WarningThreshold(value) => Some(*value),
+            _ => None,
+        });
+        let warn = warn_above
             .map(|threshold| self.value >= threshold)
             .unwrap_or(false);
         let fill = if warn {
-            self.style.warn.unwrap_or(theme.warning)
+            style_color(
+                |rule| {
+                    if let terminalui_core::Style::Warn(color) = rule {
+                        Some(color)
+                    } else {
+                        None
+                    }
+                },
+                theme.warning,
+            )
         } else {
-            self.style.fill.unwrap_or(theme.primary)
+            style_color(
+                |rule| {
+                    if let terminalui_core::Style::Fill(color) = rule {
+                        Some(color)
+                    } else {
+                        None
+                    }
+                },
+                theme.primary,
+            )
         };
-        let track = self.style.track.unwrap_or(theme.muted);
+        let track = style_color(
+            |rule| {
+                if let terminalui_core::Style::Track(color) = rule {
+                    Some(color)
+                } else {
+                    None
+                }
+            },
+            theme.muted,
+        );
         let readout = format!("{:>3}%", (self.value * 100.0).round() as u16);
         let readout_width = readout.chars().count() as u16;
         let bar_width = area.width.saturating_sub(readout_width + 1);

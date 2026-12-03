@@ -13,7 +13,7 @@ use crossterm::event::{KeyCode, KeyEventKind, MouseButton, MouseEventKind};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::any::Any;
 use unicode_width::UnicodeWidthChar;
 
@@ -92,7 +92,7 @@ struct HeaderSlots {
 }
 
 /// Status of a console block.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum ConsoleStatus {
@@ -107,10 +107,9 @@ pub enum ConsoleStatus {
 }
 
 /// Public state of the console: area, scroll offset and the spinner frame.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct ConsoleState {
-    /// Last rendered area, set during render.
-    pub area: Rect,
     /// Index of the first visible output row when the output overflows.
     pub offset: usize,
     /// Current spinner frame; advanced once per tick while `Running`.
@@ -122,7 +121,6 @@ pub struct ConsoleState {
 impl Default for ConsoleState {
     fn default() -> Self {
         Self {
-            area: Rect::new(0, 0, 0, 0),
             offset: 0,
             frame: 0,
             elapsed: std::time::Duration::ZERO,
@@ -130,19 +128,9 @@ impl Default for ConsoleState {
     }
 }
 
-/// Per-instance overrides for a console. Defaults match the theme.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
-pub struct ConsoleStyle {
-    /// Header command color. Defaults to `theme.foreground`.
-    pub command: Option<Color>,
-    /// Output text color. Defaults to `theme.muted`.
-    pub output: Option<Color>,
-    /// Chrome override. Defaults to a filled, rounded surface box.
-    pub chrome: Option<Chrome>,
-}
-
 /// A shell log block: `$ command` header, output rows on a filled surface.
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Console {
     /// The command as typed.
     pub command: String,
@@ -152,8 +140,6 @@ pub struct Console {
     pub status: ConsoleStatus,
     /// Public state: area, scroll offset and spinner frame.
     pub state: ConsoleState,
-    /// Per-instance overrides; defaults match the theme.
-    pub style: ConsoleStyle,
     lines: Vec<String>,
     error_lines: Vec<bool>,
     max_visible: usize,
@@ -162,7 +148,6 @@ pub struct Console {
     output_visible: bool,
     pending_line: bool,
     header_preview: bool,
-    #[serde(skip)]
     content_width: usize,
 }
 
@@ -174,7 +159,6 @@ impl Console {
             header_label: None,
             status: ConsoleStatus::Running,
             state: ConsoleState::default(),
-            style: ConsoleStyle::default(),
             lines: Vec::new(),
             error_lines: Vec::new(),
             max_visible: DEFAULT_MAX_VISIBLE,
@@ -281,12 +265,6 @@ impl Console {
         self.pending_line = false;
         self.trim_retained_lines();
         self.state.offset = 0;
-        self
-    }
-
-    /// Builder shorthand: set the max visible rows.
-    pub fn with_style(mut self, style: ConsoleStyle) -> Self {
-        self.style = style;
         self
     }
 
@@ -493,7 +471,14 @@ impl Console {
         buf.set_stringn(x, y, text, text.len(), style);
     }
 
-    fn paint_header(&self, inner: Rect, buf: &mut Buffer, theme: &Theme, background: Color) {
+    fn paint_header(
+        &self,
+        inner: Rect,
+        buf: &mut Buffer,
+        theme: &Theme,
+        background: Color,
+        command_color: Color,
+    ) {
         let slots = self.header_slots(inner, theme);
         buf.set_style(Rect { height: 1, ..inner }, Style::default().bg(background));
         let has_header_label = self.header_label.is_some() || self.header_preview;
@@ -507,7 +492,7 @@ impl Console {
             background,
             true,
         );
-        self.paint_command(inner, buf, theme, background, &slots);
+        self.paint_command(inner, buf, theme, background, &slots, command_color);
         Self::paint_slot(
             buf,
             slots.status_x,
@@ -544,9 +529,10 @@ impl Console {
         &self,
         inner: Rect,
         buf: &mut Buffer,
-        theme: &Theme,
+        _theme: &Theme,
         background: Color,
         slots: &HeaderSlots,
+        command_color: Color,
     ) {
         let has_header_label = self.header_label.is_some() || self.header_preview;
         let prefix_width = if has_header_label { 0 } else { 2 };
@@ -576,14 +562,13 @@ impl Console {
             inner.x + prefix_width,
             inner.y,
             &command_text,
-            self.style.command.unwrap_or(theme.foreground),
+            command_color,
             background,
             true,
         );
     }
 
-    fn paint_output(&self, area: Rect, buf: &mut Buffer, theme: &Theme) {
-        let output = self.style.output.unwrap_or(theme.muted);
+    fn paint_output(&self, area: Rect, buf: &mut Buffer, theme: &Theme, output: Color) {
         Self::paint_output_background(area, buf, theme.secondary);
         if self.lines.is_empty() {
             let placeholder = if self.is_running() {
@@ -677,6 +662,9 @@ impl Console {
     }
 }
 
+terminalui_core::view_kind!(Console => "console");
+terminalui_core::impl_style_capabilities!(Console: Surface, Text, Scroll);
+
 impl View for Console {
     fn as_any(&mut self) -> &mut dyn Any {
         self
@@ -684,10 +672,6 @@ impl View for Console {
 
     fn as_any_ref(&self) -> &dyn Any {
         self
-    }
-
-    fn kind(&self) -> &'static str {
-        "console"
     }
 
     fn outline(&self) -> Option<String> {
@@ -721,11 +705,40 @@ impl View for Console {
         &mut []
     }
 
-    fn render(&mut self, area: Rect, buf: &mut Buffer, _cx: &mut Context, theme: &Theme) {
-        self.state.area = area;
+    fn render(&mut self, area: Rect, buf: &mut Buffer, cx: &mut Context, theme: &Theme) {
         self.state.offset = self.clamp_offset(self.state.offset);
 
-        let chrome = self.style.chrome.clone().unwrap_or(Chrome {
+        let rules = cx.resolved_styles();
+        let color = |kind: fn(&terminalui_core::Style) -> Option<&terminalui_core::StyleColor>,
+                     fallback| {
+            rules
+                .iter()
+                .rev()
+                .find_map(|rule| kind(rule))
+                .map(|color| color.resolve(theme))
+                .unwrap_or(fallback)
+        };
+        let command_color = color(
+            |rule| {
+                if let terminalui_core::Style::Command(color) = rule {
+                    Some(color)
+                } else {
+                    None
+                }
+            },
+            theme.foreground,
+        );
+        let output_color = color(
+            |rule| {
+                if let terminalui_core::Style::Output(color) = rule {
+                    Some(color)
+                } else {
+                    None
+                }
+            },
+            theme.muted,
+        );
+        let chrome = Chrome {
             border: None,
             background: Some(theme.secondary),
             radius: Radius::Small,
@@ -735,7 +748,7 @@ impl View for Console {
             },
             border_gradient: None,
             fill_gradient: None,
-        });
+        };
         let inner = draw_box(buf, area, &chrome, theme);
         if inner.height == 0 || inner.width < 4 {
             return;
@@ -748,6 +761,7 @@ impl View for Console {
             buf,
             theme,
             chrome.background.unwrap_or(theme.secondary),
+            command_color,
         );
         if !self.output_visible {
             return;
@@ -757,7 +771,7 @@ impl View for Console {
             height: inner.height - 1,
             ..inner
         };
-        self.paint_output(output_area, buf, theme);
+        self.paint_output(output_area, buf, theme, output_color);
     }
 
     fn tick(&mut self, delta: std::time::Duration, _cx: &mut Context) {
@@ -768,14 +782,14 @@ impl View for Console {
         }
     }
 
-    fn handle_event(&mut self, event: &InputEvent, _cx: &mut Context) -> Outcome {
+    fn handle_event(&mut self, event: &InputEvent, cx: &mut Context) -> Outcome {
         let InputEvent::Key(key) = event else {
             if let InputEvent::Mouse(mouse) = event {
                 let header_click = mouse.kind == MouseEventKind::Down(MouseButton::Left)
-                    && self.state.area.width > 0
-                    && mouse.row == self.state.area.y
-                    && mouse.column >= self.state.area.x
-                    && mouse.column < self.state.area.x + self.state.area.width;
+                    && cx.area().width > 0
+                    && mouse.row == cx.area().y
+                    && mouse.column >= cx.area().x
+                    && mouse.column < cx.area().x + cx.area().width;
                 if header_click {
                     self.toggle_output_visible();
                     return Outcome::Consumed;

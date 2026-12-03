@@ -3,7 +3,7 @@
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use serde::ser::SerializeSeq;
-use serde::{Serialize, Serializer};
+use serde::{Deserialize, Serialize, Serializer};
 
 use crate::context::Context;
 use crate::input::InputEvent;
@@ -14,7 +14,7 @@ use crate::theme::Theme;
 use crate::view::View;
 
 /// Direction the stack lays out its children.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum StackDirection {
@@ -26,17 +26,21 @@ pub enum StackDirection {
 
 /// Stack is the primary container: it lays out composable children along
 /// one axis with optional constraints and gap.
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Stack {
     children: Vec<Node>,
     direction: StackDirection,
     gap: u16,
-    #[serde(serialize_with = "serialize_constraints")]
+    #[serde(
+        serialize_with = "serialize_constraints",
+        deserialize_with = "deserialize_constraints"
+    )]
     constraints: Vec<Constraint>,
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum ConstraintView {
     Min(u16),
     Max(u16),
@@ -68,6 +72,38 @@ where
         sequence.serialize_element(&ConstraintView::from(*constraint))?;
     }
     sequence.end()
+}
+
+fn deserialize_constraints<'de, D>(deserializer: D) -> Result<Vec<Constraint>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let views = Vec::<ConstraintView>::deserialize(deserializer)?;
+    views
+        .into_iter()
+        .map(Constraint::try_from)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(serde::de::Error::custom)
+}
+
+impl TryFrom<ConstraintView> for Constraint {
+    type Error = String;
+
+    fn try_from(constraint: ConstraintView) -> Result<Self, Self::Error> {
+        match constraint {
+            ConstraintView::Min(value) => Ok(Self::Min(value)),
+            ConstraintView::Max(value) => Ok(Self::Max(value)),
+            ConstraintView::Length(value) => Ok(Self::Length(value)),
+            ConstraintView::Percentage(value) => Ok(Self::Percentage(value)),
+            ConstraintView::Ratio(_, 0) => {
+                Err("a ratio constraint denominator must be nonzero".to_owned())
+            }
+            ConstraintView::Ratio(numerator, denominator) => {
+                Ok(Self::Ratio(numerator, denominator))
+            }
+            ConstraintView::Fill(value) => Ok(Self::Fill(value)),
+        }
+    }
 }
 
 impl Stack {
@@ -165,16 +201,14 @@ impl Stack {
     }
 }
 
+crate::view_kind!(Stack => "stack");
+
 impl View for Stack {
     fn as_any(&mut self) -> &mut dyn std::any::Any {
         self
     }
     fn as_any_ref(&self) -> &dyn std::any::Any {
         self
-    }
-
-    fn kind(&self) -> &'static str {
-        "stack"
     }
 
     fn outline(&self) -> Option<String> {
@@ -204,7 +238,7 @@ impl View for Stack {
                 }
                 continue;
             }
-            child.view.render(child_area, buf, cx, theme);
+            child.render(child_area, buf, cx, theme);
         }
     }
 

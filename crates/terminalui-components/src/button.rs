@@ -3,7 +3,7 @@ use crossterm::event::{KeyCode, KeyEventKind, MouseButton, MouseEventKind};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Color;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::any::Any;
 
 use terminalui_core::input::InputEvent;
@@ -15,7 +15,7 @@ use super::layout::{row, Align};
 use super::spinner::Spinner;
 
 /// Visual significance of the button. Maps to theme colors.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum ButtonVariant {
@@ -31,15 +31,10 @@ pub enum ButtonVariant {
     Outline,
 }
 
-/// Public state of the button: area, focus, disabled, loading and activation.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+/// Public state of the button: area, loading and activation.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct ButtonState {
-    /// Last rendered area, set during render.
-    pub area: Rect,
-    /// Whether the button would hold focus by the tree.
-    pub focused: bool,
-    /// Whether interaction is disabled.
-    pub disabled: bool,
     /// Whether the button shows a spinner instead of its label.
     pub loading: bool,
     /// Set when the button is activated (key, click or programmatic press);
@@ -51,44 +46,16 @@ pub struct ButtonState {
     pub active: bool,
 }
 
-/// Per-instance overrides for a button. Defaults match the theme.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct ButtonStyle {
-    /// Fill background. `None` = the variant decides (Ghost/Outline: transparent).
-    pub background: Option<Color>,
-    /// Focus ring / border highlight color. Defaults to `theme.ring`.
-    pub focused_ring: Option<Color>,
-    /// Horizontal padding in cells. Default 1.
-    pub padding_x: Option<u16>,
-    /// Border of the button. `None` = no border (filled button).
-    pub border: Option<Border>,
-    /// Corner radius. Rounded corners when set.
-    pub radius: Radius,
-}
-
-impl Default for ButtonStyle {
-    fn default() -> Self {
-        Self {
-            background: None,
-            focused_ring: None,
-            padding_x: None,
-            border: None,
-            radius: Radius::None,
-        }
-    }
-}
-
 const SPINNER_SLOT: &str = "__spinner";
 
 /// A pressable button with variants, loading state and composed content.
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Button {
     /// Visual significance of the button.
     pub variant: ButtonVariant,
-    /// Public state: area, focus, disabled, loading and activation.
+    /// Public state: area, loading and activation.
     pub state: ButtonState,
-    /// Per-instance overrides; defaults match the theme.
-    pub style: ButtonStyle,
     children: Vec<Node>,
 }
 
@@ -128,35 +95,17 @@ impl Button {
         Self {
             variant,
             state: ButtonState {
-                area: Rect::new(0, 0, 0, 0),
-                focused: false,
-                disabled: false,
                 loading: false,
                 pressed: false,
                 active: false,
             },
-            style: ButtonStyle::default(),
             children,
-        }
-    }
-
-    /// Builder shorthand: replace the style.
-    pub fn with_style(mut self, style: ButtonStyle) -> Self {
-        self.style = style;
-        self
-    }
-
-    /// Builder shorthand: disable or enable interaction.
-    pub fn set_disabled(&mut self, disabled: bool) {
-        self.state.disabled = disabled;
-        if disabled {
-            self.state.active = false;
         }
     }
 
     /// Programmatic activation (e.g. `tree.press(id)`).
     pub fn press(&mut self) -> bool {
-        let ok = !self.state.disabled && !self.state.loading;
+        let ok = !self.state.loading;
         if ok {
             self.state.pressed = true;
         }
@@ -168,8 +117,7 @@ impl Button {
         std::mem::take(&mut self.state.pressed)
     }
 
-    fn hit(&self, column: u16, row: u16) -> bool {
-        let area = self.state.area;
+    fn hit(&self, area: Rect, column: u16, row: u16) -> bool {
         column >= area.x
             && column < area.x.saturating_add(area.width)
             && row >= area.y
@@ -177,7 +125,7 @@ impl Button {
     }
 
     fn focusable_now(&self) -> bool {
-        !self.state.disabled && !self.state.loading
+        !self.state.loading
     }
 
     fn background(&self, theme: &Theme) -> Color {
@@ -204,18 +152,20 @@ impl Button {
         }
     }
 
-    fn content_width(&self) -> u16 {
-        let padding = self.style.padding_x.unwrap_or(1);
+    fn content_width(&self, padding: u16, has_border: bool) -> u16 {
         let measured: u16 = self
             .children
             .iter()
             .filter_map(|child| child.view.measure().map(|(width, _)| width))
             .sum::<u16>()
             + self.children.len().saturating_sub(1) as u16;
-        let border = u16::from(self.style.border.is_some()) * 2;
+        let border = u16::from(has_border) * 2;
         measured + padding * 2 + border
     }
 }
+
+terminalui_core::view_kind!(Button => "button");
+terminalui_core::impl_style_capabilities!(Button: Surface, Border, Text, Interaction);
 
 impl View for Button {
     fn as_any(&mut self) -> &mut dyn Any {
@@ -226,19 +176,15 @@ impl View for Button {
         self
     }
 
-    fn kind(&self) -> &'static str {
-        "button"
-    }
-
     fn outline(&self) -> Option<String> {
         Some(format!(
-            "pressed={}, disabled={}, loading={}",
-            self.state.pressed, self.state.disabled, self.state.loading
+            "pressed={}, loading={}",
+            self.state.pressed, self.state.loading
         ))
     }
 
     fn measure(&self) -> Option<(u16, u16)> {
-        Some((self.content_width(), 1))
+        Some((self.content_width(1, false), 1))
     }
 
     fn children(&self) -> &[Node] {
@@ -250,51 +196,116 @@ impl View for Button {
     }
 
     fn render(&mut self, area: Rect, buf: &mut Buffer, cx: &mut Context, theme: &Theme) {
-        self.state.focused = if self.focusable_now() {
+        let _focused = if self.focusable_now() {
             cx.is_focused()
         } else {
             false
         };
-        self.state.area = area;
-        let ring = self.style.focused_ring.unwrap_or(theme.ring);
-        let emphasized = self.state.focused || self.state.active;
+        let rules = cx.resolved_styles();
+        let ring = rules
+            .iter()
+            .rev()
+            .find_map(|rule| match rule {
+                terminalui_core::Style::FocusRing(color) => Some(color.resolve(theme)),
+                _ => None,
+            })
+            .unwrap_or(theme.ring);
+        let background_override = rules.iter().rev().find_map(|rule| match rule {
+            terminalui_core::Style::Background(color) => Some(color.resolve(theme)),
+            _ => None,
+        });
+        let padding_x = rules
+            .iter()
+            .rev()
+            .find_map(|rule| match rule {
+                terminalui_core::Style::PaddingX(value) => u16::try_from(*value).ok(),
+                _ => None,
+            })
+            .unwrap_or(1);
+        let host_border = rules.iter().rev().find_map(|rule| match rule {
+            terminalui_core::Style::Border {
+                color,
+                kind,
+                radius,
+            } => {
+                let set = match kind {
+                    terminalui_core::BorderKind::None => return None,
+                    terminalui_core::BorderKind::Plain => BorderSet::Plain,
+                    terminalui_core::BorderKind::Rounded => BorderSet::Rounded,
+                    terminalui_core::BorderKind::Double => BorderSet::Double,
+                    terminalui_core::BorderKind::Thick => BorderSet::Thick,
+                };
+                let radius = match radius {
+                    terminalui_core::CornerRadius::None => Radius::None,
+                    _ => Radius::Small,
+                };
+                Some(Border {
+                    set,
+                    color: color.as_ref().map(|value| value.resolve(theme)),
+                    radius,
+                })
+            }
+            _ => None,
+        });
+        let radius = rules
+            .iter()
+            .rev()
+            .find_map(|rule| match rule {
+                terminalui_core::Style::Radius(value) => Some(match value {
+                    terminalui_core::CornerRadius::None => Radius::None,
+                    _ => Radius::Small,
+                }),
+                _ => None,
+            })
+            .or_else(|| host_border.map(|border| border.radius))
+            .unwrap_or(Radius::None);
+        let emphasized = cx.focused() || self.state.active;
         let is_outline = matches!(self.variant, ButtonVariant::Outline);
         let is_ghost = matches!(self.variant, ButtonVariant::Ghost);
         let transparent_fill = is_ghost || is_outline;
-        let emphasized_filled =
-            !transparent_fill && emphasized && self.style.border.is_none() && !self.state.disabled;
+        let emphasized_filled = !transparent_fill && emphasized && host_border.is_none();
         let background = if transparent_fill {
-            self.style.background
+            background_override
         } else if emphasized_filled {
-            let base = self.style.background.unwrap_or(self.background(theme));
+            let base = background_override.unwrap_or(self.background(theme));
             Some(Self::emphasized_fill(base, theme.accent))
         } else {
-            match self.style.background {
+            match background_override {
                 Some(color) => Some(color),
-                None if self.state.disabled => Some(theme.muted),
+                None if cx.has_interaction(terminalui_core::InteractionState::Disabled) => {
+                    Some(theme.muted)
+                }
                 None => Some(self.background(theme)),
             }
         };
-        let border = if let Some(host) = self.style.border {
+        let border = if let Some(host) = host_border {
             let color = match host.color {
-                Some(color) => Some(if self.state.disabled {
-                    theme.muted
-                } else if emphasized {
-                    ring
-                } else {
-                    color
-                }),
-                None => Some(if self.state.disabled {
-                    theme.muted
-                } else if emphasized {
-                    ring
-                } else {
-                    theme.border
-                }),
+                Some(color) => Some(
+                    if cx.has_interaction(terminalui_core::InteractionState::Disabled) {
+                        theme.muted
+                    } else if emphasized {
+                        ring
+                    } else {
+                        color
+                    },
+                ),
+                None => Some(
+                    if cx.has_interaction(terminalui_core::InteractionState::Disabled) {
+                        theme.muted
+                    } else if emphasized {
+                        ring
+                    } else {
+                        theme.border
+                    },
+                ),
             };
-            Some(Border { color, ..host })
+            Some(Border {
+                color,
+                radius,
+                ..host
+            })
         } else if is_outline {
-            let color = if self.state.disabled {
+            let color = if cx.has_interaction(terminalui_core::InteractionState::Disabled) {
                 theme.muted
             } else if emphasized {
                 ring
@@ -304,13 +315,13 @@ impl View for Button {
             Some(Border {
                 set: BorderSet::Plain,
                 color: Some(color),
-                radius: self.style.radius,
+                radius,
             })
         } else if is_ghost && emphasized {
             Some(Border {
                 set: BorderSet::Plain,
                 color: Some(ring),
-                radius: self.style.radius,
+                radius,
             })
         } else {
             None
@@ -318,15 +329,17 @@ impl View for Button {
         let chrome = Chrome {
             background,
             border,
-            radius: self.style.radius,
+            radius,
             padding: Padding {
-                horizontal: self.style.padding_x.unwrap_or(1),
+                horizontal: padding_x,
                 vertical: 0,
             },
             border_gradient: None,
             fill_gradient: None,
         };
-        let width = self.content_width().min(area.width);
+        let width = self
+            .content_width(padding_x, border.is_some())
+            .min(area.width);
         let x = area.x + area.width.saturating_sub(width) / 2;
         let rect = Rect::new(x, area.y, width.max(1), 1);
         let inner = draw_box(buf, rect, &chrome, theme);
@@ -334,19 +347,19 @@ impl View for Button {
     }
 
     fn handle_event(&mut self, event: &InputEvent, cx: &mut Context) -> Outcome {
-        self.state.focused = if self.focusable_now() {
+        let _focused = if self.focusable_now() {
             cx.is_focused()
         } else {
             false
         };
-        if self.state.disabled || self.state.loading {
+        if self.state.loading {
             self.state.active = false;
             return Outcome::Ignored;
         }
         if let InputEvent::Mouse(mouse) = event {
             match mouse.kind {
                 MouseEventKind::Down(MouseButton::Left) => {
-                    if self.hit(mouse.column, mouse.row) {
+                    if self.hit(cx.area(), mouse.column, mouse.row) {
                         self.state.pressed = true;
                         self.state.active = true;
                         return Outcome::Consumed;
@@ -361,7 +374,7 @@ impl View for Button {
             }
             return Outcome::Ignored;
         }
-        if !self.state.focused {
+        if !cx.focused() {
             return Outcome::Ignored;
         }
         let InputEvent::Key(key) = event else {

@@ -76,7 +76,10 @@ pub(super) fn paint(
         .hover_label
         .as_ref()
         .or(chart.x_label.as_ref())
-        .map_or_else(|| format!("candle {}", index + 1), |label| label(index));
+        .map_or_else(
+            || format!("candle {}", index + 1),
+            |label| label.render(index),
+        );
     let text = format!(
         "{label}  O {} H {} L {} C {}",
         format_value(candle.open),

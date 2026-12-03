@@ -15,7 +15,7 @@ use ratatui::backend::CrosstermBackend;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use terminalui::{node, Context, InputEvent, Outcome, Text, Theme, Tree, View};
 
@@ -23,7 +23,12 @@ const METER_WIDTH: u16 = 24;
 const STEP: u16 = 5;
 
 /// A horizontal bar meter, implemented without any ready-made component.
-#[derive(Debug, Clone, Serialize)]
+///
+/// `Serialize` and `Deserialize` plus one `view_kind!` line make the view
+/// round-trip through `Tree::to_json` and `Tree::from_json`; the default
+/// `as_any` hooks below are all the remaining boilerplate.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Meter {
     value: u16,
 }
@@ -40,6 +45,8 @@ impl Meter {
     }
 }
 
+terminalui::view_kind!(Meter => "meter");
+
 impl View for Meter {
     fn as_any(&mut self) -> &mut dyn Any {
         self
@@ -47,10 +54,6 @@ impl View for Meter {
 
     fn as_any_ref(&self) -> &dyn Any {
         self
-    }
-
-    fn kind(&self) -> &'static str {
-        "meter"
     }
 
     fn outline(&self) -> Option<String> {

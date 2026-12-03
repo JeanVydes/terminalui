@@ -8,11 +8,22 @@ use crate::easing::Easing;
 ///
 /// `tick` is fed a delta each frame; the animation completes when
 /// `elapsed >= duration`. `progress` reports eased progress in `[0.0, 1.0]`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Animation {
     duration: Duration,
     easing: Easing,
     elapsed: Duration,
+}
+
+impl Default for Animation {
+    fn default() -> Self {
+        Self {
+            duration: Duration::from_millis(1),
+            easing: Easing::Linear,
+            elapsed: Duration::ZERO,
+        }
+    }
 }
 
 impl Animation {

@@ -27,7 +27,7 @@ use terminalui_components::toast::{Toast, ToastKind};
 use terminalui_components::tooltip::Tooltip;
 use terminalui_core::input::InputEvent;
 use terminalui_core::theme::Theme;
-use terminalui_core::{node, Stack, Text, Tree};
+use terminalui_core::{node, Stack, Style, Styles, Text, Tree, Visibility};
 
 fn id(name: &str) -> String {
     name.to_string()
@@ -866,7 +866,7 @@ fn grid_resize_divider_programmatically() {
         .map(|grid| grid.pane_areas(area))
         .unwrap();
     let grid = tree.find_mut::<ResizableGrid>(&id("grid")).unwrap();
-    assert!(grid.resize_divider(0, 5));
+    assert!(grid.resize_divider(0, 5, area));
     let after = grid.pane_areas(area);
     assert_eq!(after[0].width, before[0].width + 5);
 }
@@ -882,10 +882,10 @@ fn grid_set_divider_size_clamps_to_minimum() {
     let theme = theme();
     tree.render(area, &mut buffer, &theme);
     let grid = tree.find_mut::<ResizableGrid>(&id("grid")).unwrap();
-    assert!(grid.set_divider_size(0, 10));
+    assert!(grid.set_divider_size(0, 10, area));
     let panes = grid.pane_areas(area);
     assert_eq!(panes[0].width, 10);
-    assert!(grid.set_divider_size(0, 0));
+    assert!(grid.set_divider_size(0, 0, area));
     let panes = grid.pane_areas(area);
     assert_eq!(panes[0].width, 3);
 }
@@ -991,11 +991,12 @@ fn panel_line_border_uses_rounded_or_plain_glyphs() {
 
 #[test]
 fn grid_divider_resolves_hairline_from_presentation() {
-    let grid = ResizableGrid::row(vec![1, 1]).with_style(terminalui_components::grid::GridStyle {
-        presentation: Some(RenderStyle::Ascii),
-        ..Default::default()
-    });
-    let mut tree = Tree::new(node("grid", grid));
+    let grid = ResizableGrid::row(vec![1, 1]);
+    let mut grid_node = node("grid", grid);
+    grid_node.set_style(terminalui_core::Style::RenderPresentation(
+        terminalui_core::StyleRenderStyle::Ascii,
+    ));
+    let mut tree = Tree::new(grid_node);
     let text = render_text(&mut tree, Rect::new(0, 0, 20, 4));
     assert!(text.contains('|'), "ascii divider missing: {text}");
     assert!(!text.contains('│'), "native divider leaked: {text}");
@@ -1003,13 +1004,12 @@ fn grid_divider_resolves_hairline_from_presentation() {
 
 #[test]
 fn tabs_separator_resolves_hairline_from_presentation() {
-    let mut tabs = Tabs::with_titles(vec!["one", "two"]);
-    let style = terminalui_components::tabs::TabsStyle {
-        presentation: Some(RenderStyle::Ascii),
-        ..Default::default()
-    };
-    tabs = tabs.with_style(style);
-    let mut tree = Tree::new(node("tabs", tabs));
+    let tabs = Tabs::with_titles(vec!["one", "two"]);
+    let mut tabs_node = node("tabs", tabs);
+    tabs_node.set_style(terminalui_core::Style::RenderPresentation(
+        terminalui_core::StyleRenderStyle::Ascii,
+    ));
+    let mut tree = Tree::new(tabs_node);
     let text = render_text(&mut tree, Rect::new(0, 0, 20, 2));
     assert!(text.contains('-'), "ascii separator missing: {text}");
     assert!(!text.contains('─'), "native separator leaked: {text}");
@@ -1095,16 +1095,15 @@ fn multiline_input_receives_keys_after_many_focus_siblings() {
 
 #[test]
 fn disabled_button_does_not_consume_focus_rank() {
+    let mut disabled = node("disabled", Button::new(ButtonVariant::Secondary, "Nope"));
+    disabled.set_interaction(terminalui_core::InteractionState::Disabled, true);
     let mut tree = Tree::new(node(
         "root",
         Stack::horizontal().children(vec![
-            node("disabled", Button::new(ButtonVariant::Secondary, "Nope")),
+            disabled,
             node("enabled", Button::new(ButtonVariant::Primary, "Yes")),
         ]),
     ));
-    tree.find_mut::<Button>(&id("disabled"))
-        .unwrap()
-        .set_disabled(true);
     assert!(tree.focus(&id("enabled")));
     tree.handle_event(&key(KeyCode::Enter));
     let pressed = tree
@@ -1129,9 +1128,10 @@ fn outline_variant_draws_border_when_idle() {
 
 #[test]
 fn disabled_filled_button_uses_muted_fill() {
-    let mut button = Button::new(ButtonVariant::Primary, "Nope");
-    button.set_disabled(true);
-    let mut tree = Tree::new(node("button", button));
+    let button = Button::new(ButtonVariant::Primary, "Nope");
+    let mut button_node = node("button", button);
+    button_node.set_interaction(terminalui_core::InteractionState::Disabled, true);
+    let mut tree = Tree::new(button_node);
     let theme = theme();
     let area = Rect::new(0, 0, 20, 1);
     let mut buffer = Buffer::empty(area);
@@ -1201,9 +1201,10 @@ fn loading_button_is_not_focusable() {
 
 #[test]
 fn disabled_button_ignores_enter() {
-    let mut button = Button::new(ButtonVariant::Primary, "Nope");
-    button.set_disabled(true);
-    let mut tree = Tree::new(node("button", button));
+    let button = Button::new(ButtonVariant::Primary, "Nope");
+    let mut button_node = node("button", button);
+    button_node.set_interaction(terminalui_core::InteractionState::Disabled, true);
+    let mut tree = Tree::new(button_node);
     tree.handle_event(&key(KeyCode::Enter));
     let pressed = tree
         .find_mut::<Button>(&id("button"))
@@ -1222,16 +1223,12 @@ fn chart_draws_history_scrollbar_when_configured() {
             volume: (index % 3) as f64,
         })
         .collect();
-    let mut chart =
-        CandleChart::new().with_style(terminalui_components::candlechart::CandleChartStyle {
-            scrollbar: Some(terminalui_components::scroll::ScrollbarStyle {
-                visible: terminalui_components::scroll::ScrollbarVisibility::Always,
-                ..Default::default()
-            }),
-            ..Default::default()
-        });
+    let mut chart = CandleChart::new();
     chart.set_series(series);
-    let mut tree = Tree::new(node("chart", chart));
+    let root = node("chart", chart).with_styles(Styles(vec![Style::Scrollbar(Styles(vec![
+        Style::ScrollbarVisibility(Visibility::Always),
+    ]))]));
+    let mut tree = Tree::new(root);
     let area = Rect::new(0, 0, 80, 16);
     let text = render_text(&mut tree, area);
     let last_column: String = text
@@ -1255,13 +1252,10 @@ fn chart_auto_scrollbar_hides_when_all_candles_fit() {
             volume: 1.0,
         })
         .collect();
-    let mut chart =
-        CandleChart::new().with_style(terminalui_components::candlechart::CandleChartStyle {
-            scrollbar: Some(terminalui_components::scroll::ScrollbarStyle::default()),
-            ..Default::default()
-        });
+    let mut chart = CandleChart::new();
     chart.set_series(series);
-    let mut tree = Tree::new(node("chart", chart));
+    let root = node("chart", chart).with_styles(Styles(vec![Style::Scrollbar(Styles::default())]));
+    let mut tree = Tree::new(root);
     let area = Rect::new(0, 0, 80, 16);
     let text = render_text(&mut tree, area);
     let last_column: String = text
@@ -1535,9 +1529,10 @@ fn slider_mouse_click_sets_value() {
 
 #[test]
 fn slider_disabled_ignores_input() {
-    let mut slider = terminalui_components::slider::Slider::new(0.0, 100.0, 10.0);
-    slider.set_disabled(true);
-    let mut tree = Tree::new(node("slider", slider));
+    let slider = terminalui_components::slider::Slider::new(0.0, 100.0, 10.0);
+    let mut slider_node = node("slider", slider);
+    slider_node.set_interaction(terminalui_core::InteractionState::Disabled, true);
+    let mut tree = Tree::new(slider_node);
     assert!(
         !tree.focus(&id("slider")),
         "disabled slider should not be focusable"

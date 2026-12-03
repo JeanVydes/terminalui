@@ -11,10 +11,13 @@ use terminalui_core::input::InputEvent;
 use terminalui_core::theme::Theme;
 use terminalui_core::{node, Stack, Text, Tree, View};
 
-#[derive(Default, serde::Serialize)]
+#[derive(Default, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
 struct Probe {
     activations: u32,
 }
+
+terminalui_core::view_kind!(Probe => "probe");
 
 impl View for Probe {
     fn as_any(&mut self) -> &mut dyn std::any::Any {

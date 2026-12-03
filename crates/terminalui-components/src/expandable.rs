@@ -2,45 +2,28 @@
 use crossterm::event::{KeyCode, KeyEventKind, MouseButton, MouseEventKind};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Modifier, Style};
-use serde::Serialize;
+use ratatui::style::{Modifier, Style};
+use serde::{Deserialize, Serialize};
 use std::any::Any;
 
 use terminalui_core::input::InputEvent;
 use terminalui_core::theme::Theme;
 use terminalui_core::{node, Context, Node, Outcome, Text, TextStyle, View};
 
-/// Public state of the section: area, expansion and focus.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+/// Public state of the section: area, expansion.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct ExpandableState {
-    /// Last rendered area, set during render.
-    pub area: Rect,
     /// Whether the body is currently shown.
     pub expanded: bool,
-    /// Whether the header would hold focus by the tree.
-    pub focused: bool,
-}
-
-/// Per-instance overrides for an expandable. Defaults match the theme.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-pub struct ExpandableStyle {
-    /// Header color. Defaults to `theme.foreground`.
-    pub header: Option<Color>,
-    /// Chevron color. Defaults to `theme.accent`.
-    pub chevron: Option<Color>,
-    /// Header background when focused. Defaults to `theme.muted`.
-    pub highlight: Option<Color>,
-    /// Render the header in bold. Default true.
-    pub bold: Option<bool>,
 }
 
 /// A collapsible section. The first child is the always-visible header row;
 /// the remaining children form the body, visible only when expanded.
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Expandable {
-    /// Per-instance overrides; defaults match the theme.
-    pub style: ExpandableStyle,
-    /// Public state: area, expansion and focus.
+    /// Public state: area, expansion.
     pub state: ExpandableState,
     children: Vec<Node>,
 }
@@ -69,12 +52,7 @@ impl Expandable {
     /// header; the rest collapse with the body.
     pub fn new(children: Vec<Node>) -> Self {
         Self {
-            style: ExpandableStyle::default(),
-            state: ExpandableState {
-                area: Rect::new(0, 0, 0, 0),
-                expanded: false,
-                focused: false,
-            },
+            state: ExpandableState { expanded: false },
             children,
         }
     }
@@ -91,12 +69,6 @@ impl Expandable {
         self
     }
 
-    /// Builder shorthand: replace the style.
-    pub fn with_style(mut self, style: ExpandableStyle) -> Self {
-        self.style = style;
-        self
-    }
-
     /// Toggle the expanded state. Returns the new state.
     pub fn toggle(&mut self) -> bool {
         self.state.expanded = !self.state.expanded;
@@ -109,6 +81,9 @@ impl Expandable {
     }
 }
 
+terminalui_core::view_kind!(Expandable => "expandable");
+terminalui_core::impl_style_capabilities!(Expandable: Text, Interaction);
+
 impl View for Expandable {
     fn as_any(&mut self) -> &mut dyn Any {
         self
@@ -116,10 +91,6 @@ impl View for Expandable {
 
     fn as_any_ref(&self) -> &dyn Any {
         self
-    }
-
-    fn kind(&self) -> &'static str {
-        "expandable"
     }
 
     fn outline(&self) -> Option<String> {
@@ -144,16 +115,59 @@ impl View for Expandable {
     }
 
     fn render(&mut self, area: Rect, buf: &mut Buffer, cx: &mut Context, theme: &Theme) {
-        self.state.area = area;
         let focused = cx.is_focused();
-        self.state.focused = focused;
+        let _focused = focused;
         if self.children.is_empty() || area.height == 0 {
             return;
         }
-        let header_fg = self.style.header.unwrap_or(theme.foreground);
-        let chevron_color = self.style.chevron.unwrap_or(theme.accent);
-        let highlight = self.style.highlight.unwrap_or(theme.muted);
-        let bold = self.style.bold.unwrap_or(true);
+        let rules = cx.resolved_styles();
+        let color = |kind: fn(&terminalui_core::Style) -> Option<&terminalui_core::StyleColor>,
+                     fallback| {
+            rules
+                .iter()
+                .rev()
+                .find_map(|rule| kind(rule))
+                .map(|color| color.resolve(theme))
+                .unwrap_or(fallback)
+        };
+        let header_fg = color(
+            |rule| {
+                if let terminalui_core::Style::Foreground(color) = rule {
+                    Some(color)
+                } else {
+                    None
+                }
+            },
+            theme.foreground,
+        );
+        let chevron_color = color(
+            |rule| {
+                if let terminalui_core::Style::Chevron(color) = rule {
+                    Some(color)
+                } else {
+                    None
+                }
+            },
+            theme.accent,
+        );
+        let highlight = color(
+            |rule| {
+                if let terminalui_core::Style::HighlightBackground(color) = rule {
+                    Some(color)
+                } else {
+                    None
+                }
+            },
+            theme.muted,
+        );
+        let bold = rules
+            .iter()
+            .rev()
+            .find_map(|rule| match rule {
+                terminalui_core::Style::BoldCurrent(value) => Some(*value),
+                _ => None,
+            })
+            .unwrap_or(true);
         let chevron = if self.state.expanded { "▼" } else { "▶" };
         if focused {
             buf.set_style(
@@ -168,7 +182,7 @@ impl View for Expandable {
             header_style = header_style.add_modifier(Modifier::BOLD);
         }
         buf.set_style(header_rect, header_style);
-        self.children[0].view.render(header_rect, buf, cx, theme);
+        self.children[0].render(header_rect, buf, cx, theme);
 
         if self.state.expanded {
             let body_area = Rect::new(
@@ -194,7 +208,7 @@ impl View for Expandable {
                     body_area.width,
                     child_height,
                 );
-                child.view.render(cell, buf, cx, theme);
+                child.render(cell, buf, cx, theme);
                 offset += child_height as usize;
             }
         }
@@ -202,7 +216,7 @@ impl View for Expandable {
 
     fn handle_event(&mut self, event: &InputEvent, cx: &mut Context) -> Outcome {
         let focused = cx.is_focused();
-        self.state.focused = focused;
+        let _focused = focused;
         match event {
             InputEvent::Key(key) => {
                 if !focused || key.kind != KeyEventKind::Press {
@@ -221,9 +235,9 @@ impl View for Expandable {
                 if !is_click {
                     return Outcome::Ignored;
                 }
-                let inside_header = mouse.row == self.state.area.y
-                    && mouse.column >= self.state.area.x
-                    && mouse.column < self.state.area.x + self.state.area.width;
+                let inside_header = mouse.row == cx.area().y
+                    && mouse.column >= cx.area().x
+                    && mouse.column < cx.area().x + cx.area().width;
                 if inside_header {
                     self.toggle();
                     return Outcome::Consumed;

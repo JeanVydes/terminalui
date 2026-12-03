@@ -6,17 +6,17 @@
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Modifier, Style};
-use serde::Serialize;
+use ratatui::style::{Modifier, Style};
+use serde::{Deserialize, Serialize};
 
 use terminalui_core::theme::Theme;
 
 use super::chrome::{Border, Chrome, Padding, Radius};
-use super::scroll::ScrollbarStyle;
 
 /// One selectable entry's content. A menu item shows a label, an optional
 /// glyph to its left (`icon`) and an optional shortcut to its right.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct MenuItem {
     /// The label shown on the row.
     pub label: String,
@@ -59,7 +59,7 @@ impl MenuItem {
 }
 
 /// A menu entry: a selectable item or a visual separator.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum MenuEntry {
@@ -81,61 +81,110 @@ impl MenuEntry {
     }
 }
 
-/// Per-instance overrides shared by the dropdown and context menus.
-/// Defaults match the theme.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-pub struct MenuStyle {
-    /// Trigger/inline background. Defaults to `theme.background`.
-    pub background: Option<Color>,
-    /// Popup background. Defaults to `theme.secondary`.
-    pub open_background: Option<Color>,
-    /// Border of the trigger and the popup. Defaults to a plain border.
-    pub border: Option<Border>,
-    /// Corner radius of the trigger and the popup. Default: none.
-    pub radius: Radius,
-    /// Highlighted row background. Defaults to `theme.primary`.
-    pub highlight_bg: Option<Color>,
-    /// Highlighted row foreground. Defaults to `theme.background`.
-    pub highlight_fg: Option<Color>,
-    /// Icon color. Defaults to `theme.muted`.
-    pub icon: Option<Color>,
-    /// Label color. Defaults to `theme.foreground`.
-    pub label: Option<Color>,
-    /// Shortcut and separator color. Defaults to `theme.muted`.
-    pub shortcut: Option<Color>,
-    /// Scrollbar drawn when entries overflow the popup. Default: none.
-    pub scrollbar: Option<ScrollbarStyle>,
-}
-
 /// Colors for a highlighted row, resolved per render pass.
 pub(crate) struct RowColors {
-    pub highlight_bg: Color,
-    pub highlight_fg: Color,
-    pub icon: Color,
-    pub label: Color,
-    pub shortcut: Color,
+    pub highlight_bg: ratatui::style::Color,
+    pub highlight_fg: ratatui::style::Color,
+    pub icon: ratatui::style::Color,
+    pub label: ratatui::style::Color,
+    pub shortcut: ratatui::style::Color,
 }
 
-pub(crate) fn row_colors(style: &MenuStyle, theme: &Theme) -> RowColors {
+pub(crate) fn row_colors(theme: &Theme, cx: &terminalui_core::Context) -> RowColors {
+    let rules = cx.resolved_styles();
+    let color = |kind: fn(&terminalui_core::Style) -> Option<&terminalui_core::StyleColor>,
+                 fallback| {
+        rules
+            .iter()
+            .rev()
+            .find_map(|rule| kind(rule))
+            .map(|color| color.resolve(theme))
+            .unwrap_or(fallback)
+    };
     RowColors {
-        highlight_bg: style.highlight_bg.unwrap_or(theme.primary),
-        highlight_fg: style.highlight_fg.unwrap_or(theme.background),
-        icon: style.icon.unwrap_or(theme.muted),
-        label: style.label.unwrap_or(theme.foreground),
-        shortcut: style.shortcut.unwrap_or(theme.muted),
+        highlight_bg: color(
+            |rule| match rule {
+                terminalui_core::Style::HighlightBackground(color) => Some(color),
+                _ => None,
+            },
+            theme.primary,
+        ),
+        highlight_fg: color(
+            |rule| match rule {
+                terminalui_core::Style::HighlightForeground(color) => Some(color),
+                _ => None,
+            },
+            theme.background,
+        ),
+        icon: color(
+            |rule| match rule {
+                terminalui_core::Style::Icon(color) => Some(color),
+                _ => None,
+            },
+            theme.muted,
+        ),
+        label: color(
+            |rule| match rule {
+                terminalui_core::Style::Label(color) => Some(color),
+                _ => None,
+            },
+            theme.foreground,
+        ),
+        shortcut: color(
+            |rule| match rule {
+                terminalui_core::Style::Shortcut(color) => Some(color),
+                _ => None,
+            },
+            theme.muted,
+        ),
     }
 }
 
 /// Popup box: filled background and a border (plain by default).
-pub(crate) fn popup_chrome(style: &MenuStyle, theme: &Theme) -> Chrome {
-    Chrome {
-        background: Some(style.open_background.unwrap_or(theme.secondary)),
-        border: style.border.or(Some(Border::default())),
-        radius: style.radius,
+pub(crate) fn popup_chrome(cx: &terminalui_core::Context, theme: &Theme) -> Chrome {
+    let rules = cx.resolved_styles();
+    let mut chrome = Chrome {
+        background: Some(theme.secondary),
+        border: Some(Border::default()),
+        radius: Radius::None,
         padding: Padding::default(),
         border_gradient: None,
         fill_gradient: None,
+    };
+    for rule in rules {
+        match rule {
+            terminalui_core::Style::OpenBackground(color) => {
+                chrome.background = Some(color.resolve(theme));
+            }
+            terminalui_core::Style::Border {
+                color,
+                kind,
+                radius,
+            } => {
+                chrome.border = match kind {
+                    terminalui_core::BorderKind::None => None,
+                    _ => Some(Border {
+                        radius: match radius {
+                            terminalui_core::CornerRadius::None => Radius::None,
+                            _ => Radius::Small,
+                        },
+                        ..Border::default()
+                    }),
+                };
+                if let Some(border) = chrome.border.as_mut() {
+                    border.color = color.as_ref().map(|color| color.resolve(theme));
+                }
+            }
+            terminalui_core::Style::Radius(radius) => {
+                chrome.radius = match radius {
+                    terminalui_core::CornerRadius::None => Radius::None,
+                    _ => Radius::Small,
+                };
+            }
+            _ => {}
+        }
     }
+    chrome
 }
 
 /// Width of one rendered row, padding included. Separators get a fixed

@@ -2,8 +2,8 @@
 use crossterm::event::{KeyCode, KeyEventKind, MouseButton, MouseEventKind};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
-use ratatui::style::{Color, Style};
-use serde::Serialize;
+use ratatui::style::Style;
+use serde::{Deserialize, Serialize};
 use std::any::Any;
 
 use terminalui_core::input::InputEvent;
@@ -14,7 +14,8 @@ use super::layout::{row, Align};
 use super::presentation::RenderStyle;
 
 /// A single tab. Its content is composed (usually a [`Text`] view).
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Tab {
     /// Whether the tab is skipped by navigation and renders muted.
     pub disabled: bool,
@@ -40,6 +41,8 @@ impl Tab {
     }
 }
 
+terminalui_core::view_kind!(Tab => "tab");
+
 impl View for Tab {
     fn as_any(&mut self) -> &mut dyn Any {
         self
@@ -47,10 +50,6 @@ impl View for Tab {
 
     fn as_any_ref(&self) -> &dyn Any {
         self
-    }
-
-    fn kind(&self) -> &'static str {
-        "tab"
     }
 
     fn outline(&self) -> Option<String> {
@@ -79,42 +78,20 @@ impl View for Tab {
     }
 }
 
-/// Public state of the tabs: area, focus and selection.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+/// Public state of the tabs: area, selection.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct TabsState {
-    /// Last rendered area, set during render.
-    pub area: Rect,
-    /// Whether the tabs would hold focus by the tree.
-    pub focused: bool,
     /// Index of the selected tab.
     pub selected: usize,
 }
 
-/// Per-instance overrides for tabs. Defaults match the theme.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-pub struct TabsStyle {
-    /// Highlight background of the selected tab. Defaults to `theme.muted`.
-    pub highlight: Option<Color>,
-    /// Underline color of the selected tab. Defaults to `theme.accent`.
-    pub indicator: Option<Color>,
-    /// Cells between tabs. Default 1.
-    pub gap: Option<u16>,
-    /// Separator glyph drawn on the bottom row. Default `"─"`.
-    pub separator: Option<String>,
-    /// Separator color. Defaults to `theme.border`.
-    pub separator_color: Option<Color>,
-    /// Resolve the separator line from this presentation when `separator` is
-    /// unset. Default [`RenderStyle::Native`].
-    pub presentation: Option<RenderStyle>,
-}
-
 /// A tab strip. The selected tab is underlined with accent color; hosts read
 /// [`Tabs::selected`] to know which tab is active.
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Tabs {
-    /// Per-instance overrides; defaults match the theme.
-    pub style: TabsStyle,
-    /// Public state: area, focus and selection.
+    /// Public state: area, selection.
     pub state: TabsState,
     children: Vec<Node>,
     hit_areas: Vec<Rect>,
@@ -150,21 +127,10 @@ impl Tabs {
     /// Compose a tab strip from [`Tab`] nodes.
     pub fn new(children: Vec<Node>) -> Self {
         Self {
-            style: TabsStyle::default(),
-            state: TabsState {
-                area: Rect::new(0, 0, 0, 0),
-                focused: false,
-                selected: 0,
-            },
+            state: TabsState { selected: 0 },
             children,
             hit_areas: Vec::new(),
         }
-    }
-
-    /// Builder shorthand: replace the style.
-    pub fn with_style(mut self, style: TabsStyle) -> Self {
-        self.style = style;
-        self
     }
 
     /// The selected tab index.
@@ -213,6 +179,9 @@ impl Tabs {
     }
 }
 
+terminalui_core::view_kind!(Tabs => "tabs");
+terminalui_core::impl_style_capabilities!(Tabs: Text, Interaction);
+
 impl View for Tabs {
     fn as_any(&mut self) -> &mut dyn Any {
         self
@@ -220,10 +189,6 @@ impl View for Tabs {
 
     fn as_any_ref(&self) -> &dyn Any {
         self
-    }
-
-    fn kind(&self) -> &'static str {
-        "tabs"
     }
 
     fn outline(&self) -> Option<String> {
@@ -239,21 +204,103 @@ impl View for Tabs {
     }
 
     fn render(&mut self, area: Rect, buf: &mut Buffer, cx: &mut Context, theme: &Theme) {
-        self.state.area = area;
-        self.state.focused = cx.is_focused();
+        let _focused = cx.is_focused();
         self.hit_areas.clear();
-        let highlight = self.style.highlight.unwrap_or(theme.muted);
-        let indicator = self.style.indicator.unwrap_or(theme.accent);
-        let gap = self.style.gap.unwrap_or(1);
-        let separator = self.style.separator.clone().unwrap_or_else(|| {
-            self.style
-                .presentation
-                .unwrap_or_default()
-                .hairline()
-                .0
-                .to_string()
-        });
-        let separator_color = self.style.separator_color.unwrap_or(theme.border);
+        let rules = cx.resolved_styles();
+        let color = |kind: fn(&terminalui_core::Style) -> Option<&terminalui_core::StyleColor>,
+                     fallback| {
+            rules
+                .iter()
+                .rev()
+                .find_map(|rule| kind(rule))
+                .map(|color| color.resolve(theme))
+                .unwrap_or(fallback)
+        };
+        let highlight = color(
+            |rule| {
+                if let terminalui_core::Style::HighlightBackground(color) = rule {
+                    Some(color)
+                } else {
+                    None
+                }
+            },
+            theme.muted,
+        );
+        let indicator = color(
+            |rule| {
+                if let terminalui_core::Style::Indicator(color) = rule {
+                    Some(color)
+                } else {
+                    None
+                }
+            },
+            theme.accent,
+        );
+        let gap = rules
+            .iter()
+            .rev()
+            .find_map(|rule| match rule {
+                terminalui_core::Style::Gap(value) => {
+                    Some((*value).clamp(0, u16::MAX as i64) as u16)
+                }
+                _ => None,
+            })
+            .unwrap_or(1);
+        let presentation = rules
+            .iter()
+            .rev()
+            .find_map(|rule| match rule {
+                terminalui_core::Style::RenderPresentation(value) => Some(match value {
+                    terminalui_core::StyleRenderStyle::Native => RenderStyle::Native,
+                    terminalui_core::StyleRenderStyle::Halftone => RenderStyle::Halftone,
+                    terminalui_core::StyleRenderStyle::Braille => RenderStyle::Braille,
+                    terminalui_core::StyleRenderStyle::Ascii => RenderStyle::Ascii,
+                    terminalui_core::StyleRenderStyle::DenseAscii => RenderStyle::DenseAscii,
+                    terminalui_core::StyleRenderStyle::Numbers => RenderStyle::Numbers,
+                    terminalui_core::StyleRenderStyle::Binary => RenderStyle::Binary,
+                    terminalui_core::StyleRenderStyle::Letters => RenderStyle::Letters,
+                    terminalui_core::StyleRenderStyle::Blocks => RenderStyle::Blocks,
+                    terminalui_core::StyleRenderStyle::Squares => RenderStyle::Squares,
+                    terminalui_core::StyleRenderStyle::Lines => RenderStyle::Lines,
+                    terminalui_core::StyleRenderStyle::Dither => RenderStyle::Dither,
+                }),
+                _ => None,
+            })
+            .unwrap_or_default();
+        let separator = rules
+            .iter()
+            .rev()
+            .find_map(|rule| match rule {
+                terminalui_core::Style::Separator(glyph) => Some(
+                    match glyph {
+                        terminalui_core::StyleGlyph::Space => " ",
+                        terminalui_core::StyleGlyph::Dot => "·",
+                        terminalui_core::StyleGlyph::Bullet => "•",
+                        terminalui_core::StyleGlyph::Bar => "─",
+                        terminalui_core::StyleGlyph::VerticalBar => "│",
+                        terminalui_core::StyleGlyph::Slash => "/",
+                        terminalui_core::StyleGlyph::Backslash => "\\",
+                        terminalui_core::StyleGlyph::Arrow => "→",
+                        terminalui_core::StyleGlyph::Chevron => "›",
+                        terminalui_core::StyleGlyph::Check => "✓",
+                        terminalui_core::StyleGlyph::Cross => "×",
+                        terminalui_core::StyleGlyph::Block => "█",
+                    }
+                    .to_string(),
+                ),
+                _ => None,
+            })
+            .unwrap_or_else(|| presentation.hairline().0.to_string());
+        let separator_color = color(
+            |rule| {
+                if let terminalui_core::Style::SeparatorColor(color) = rule {
+                    Some(color)
+                } else {
+                    None
+                }
+            },
+            theme.border,
+        );
         let y = area.y;
         let mut x = area.x;
         for (index, child) in self.children.iter_mut().enumerate() {
@@ -265,7 +312,7 @@ impl View for Tabs {
             if index == self.state.selected {
                 buf.set_style(cell, Style::default().bg(highlight));
             }
-            child.view.render(cell, buf, cx, theme);
+            child.render(cell, buf, cx, theme);
             self.hit_areas.push(cell);
             x = x.saturating_add(width + gap);
         }
@@ -290,7 +337,7 @@ impl View for Tabs {
 
     fn handle_event(&mut self, event: &InputEvent, cx: &mut Context) -> Outcome {
         let focused = cx.is_focused();
-        self.state.focused = focused;
+        let _focused = focused;
         if self.children.is_empty() {
             return Outcome::Ignored;
         }

@@ -2,9 +2,10 @@
 //! the command palette and the autocomplete need. Char-indexed cursor,
 //! mirroring [`super::input::Input`].
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct LineField {
     pub value: String,
     pub cursor: usize,

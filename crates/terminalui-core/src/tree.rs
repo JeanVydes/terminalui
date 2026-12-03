@@ -7,6 +7,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
 use crate::context::Context;
+use crate::decode_error::TreeDecodeError;
 use crate::input::InputEvent;
 use crate::node::Node;
 use crate::outcome::Outcome;
@@ -36,7 +37,7 @@ impl Tree {
     /// Render the tree into `buf` inside `area`.
     pub fn render(&mut self, area: Rect, buf: &mut Buffer, theme: &Theme) {
         let mut cx = Context::new(self.focus_index());
-        self.root.view.render(area, buf, &mut cx, theme);
+        self.root.render(area, buf, &mut cx, theme);
     }
 
     /// Feed an input event into the tree. Tab/BackTab move focus. Anything
@@ -63,7 +64,7 @@ impl Tree {
     /// Advance time-based state on every view.
     pub fn tick(&mut self, delta: Duration) {
         let mut cx = Context::new(self.focus_index());
-        self.root.view.tick(delta, &mut cx);
+        self.root.tick(delta, &mut cx);
     }
 
     /// Ids of focusable views in preorder.
@@ -190,6 +191,31 @@ impl Tree {
         serde_json::to_string_pretty(&self.serializable())
     }
 
+    /// Decodes a tree serialized by [`Tree::to_json`].
+    ///
+    /// Every view kind linked into the binary is decodable; see
+    /// [`registered_kinds`](crate::registered_kinds) for the list. Decoding
+    /// is a single `serde` pass, so unknown kinds and malformed payloads are
+    /// reported by the underlying [`serde_json::Error`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TreeDecodeError::Json`] for malformed JSON, unknown view
+    /// kinds or payloads that do not match their component schema, and
+    /// [`TreeDecodeError::InvalidFocus`] when the serialized focus id is not
+    /// focusable.
+    pub fn from_json(json: &str) -> Result<Self, TreeDecodeError> {
+        let document =
+            serde_json::from_str::<SerializedTree>(json).map_err(TreeDecodeError::Json)?;
+        let mut tree = Self::new(document.root);
+        if let Some(focus) = document.focus {
+            if !tree.focus(&focus) {
+                return Err(TreeDecodeError::InvalidFocus(focus));
+            }
+        }
+        Ok(tree)
+    }
+
     /// Compact one-line-per-node outline of the tree.
     ///
     /// Cheaper to read than [`Tree::to_json`] when the caller only needs
@@ -212,6 +238,14 @@ impl Tree {
     }
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SerializedTree {
+    #[serde(default)]
+    focus: Option<String>,
+    root: Node,
+}
+
 #[derive(serde::Serialize)]
 struct SerializableTree<'a> {
     focus: Option<&'a str>,
@@ -222,7 +256,7 @@ fn count_focusable(node: &Node) -> usize {
     if node.hidden {
         return 0;
     }
-    usize::from(node.view.focusable())
+    usize::from(node.view.focusable() && !node.blocks_interaction())
         + node
             .view
             .children()
@@ -235,7 +269,7 @@ fn collect_focusable<'a>(node: &'a Node, out: &mut Vec<&'a str>) {
     if node.hidden {
         return;
     }
-    if node.view.focusable() {
+    if node.view.focusable() && !node.blocks_interaction() {
         out.push(&node.id);
     }
     for child in node.view.children() {
@@ -251,7 +285,7 @@ fn find_focusable_mut_at<'a>(
     if node.hidden {
         return None;
     }
-    if node.view.focusable() {
+    if node.view.focusable() && !node.blocks_interaction() {
         if *counter == index {
             return Some(node);
         }
@@ -291,7 +325,7 @@ fn find_focusable_target(node: &Node, id: &str) -> Option<FocusTarget> {
     if node.hidden {
         return None;
     }
-    if node.view.focusable() && node.id() == id {
+    if node.view.focusable() && !node.blocks_interaction() && node.id() == id {
         return Some(FocusTarget {
             id: id.to_owned(),
             occurrence: 0,
@@ -320,7 +354,7 @@ fn find_focus_index(
     if node.hidden {
         return None;
     }
-    if node.view.focusable() {
+    if node.view.focusable() && !node.blocks_interaction() {
         if node.id == target.id {
             if *occurrence == target.occurrence {
                 return Some(*counter);
@@ -352,7 +386,7 @@ fn target_at(
     if node.hidden {
         return None;
     }
-    if node.view.focusable() {
+    if node.view.focusable() && !node.blocks_interaction() {
         if *counter == index {
             let occurrence = occurrences.entry(node.id.clone()).or_default();
             return Some(FocusTarget {
@@ -403,7 +437,7 @@ fn walk(node: &Node, f: &mut dyn FnMut(&Node)) {
 }
 
 fn dispatch(node: &mut Node, event: &InputEvent, cx: &mut Context) -> Outcome {
-    let own = node.view.handle_event(event, cx);
+    let own = node.handle_event(event, cx);
     let mut consumed = own == Outcome::Consumed;
     for child in node.view.children_mut() {
         if child.hidden {

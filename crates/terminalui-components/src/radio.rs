@@ -4,8 +4,8 @@
 use crossterm::event::{KeyCode, KeyEventKind, MouseButton, MouseEventKind};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
-use ratatui::style::{Color, Modifier, Style};
-use serde::Serialize;
+use ratatui::style::{Modifier, Style};
+use serde::{Deserialize, Serialize};
 use std::any::Any;
 
 use super::scroll::clamp_view;
@@ -13,44 +13,23 @@ use terminalui_core::input::InputEvent;
 use terminalui_core::theme::Theme;
 use terminalui_core::{node, Context, Node, Outcome, Text, View};
 
-/// Public state of the group: area, cursor, offset, focus and disabled.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+/// Public state of the group: cursor, offset.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct RadioState {
-    /// Last rendered area, set during render.
-    pub area: Rect,
     /// Option the keyboard and mouse point at.
     pub cursor: usize,
     /// First visible option when the list overflows.
     pub offset: usize,
-    /// Whether the group would hold focus by the tree.
-    pub focused: bool,
-    /// Whether interaction is disabled.
-    pub disabled: bool,
-}
-
-/// Per-instance overrides for a radio group. Defaults match the theme.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-pub struct RadioStyle {
-    /// Highlighted option background. Defaults to `theme.muted`.
-    pub highlight_bg: Option<Color>,
-    /// Highlighted option text color. Defaults to `theme.foreground`.
-    pub highlight_fg: Option<Color>,
-    /// Selected glyph color. Defaults to `theme.primary`.
-    pub on: Option<Color>,
-    /// Unselected glyph color. Defaults to `theme.foreground`.
-    pub off: Option<Color>,
-    /// Bold the highlighted option. Default true.
-    pub bold: Option<bool>,
 }
 
 /// A vertical group of single-choice options. The active option is
 /// reported through [`RadioGroup::selected`].
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct RadioGroup {
-    /// Public state: area, cursor, offset, focus and disabled.
+    /// Public state: cursor, offset.
     pub state: RadioState,
-    /// Per-instance overrides; defaults match the theme.
-    pub style: RadioStyle,
     /// Active option, if any has been picked.
     pub selected: Option<usize>,
     children: Vec<Node>,
@@ -72,13 +51,9 @@ impl RadioGroup {
     pub fn new(children: Vec<Node>) -> Self {
         Self {
             state: RadioState {
-                area: Rect::new(0, 0, 0, 0),
                 cursor: 0,
                 offset: 0,
-                focused: false,
-                disabled: false,
             },
-            style: RadioStyle::default(),
             selected: None,
             children,
             hit_areas: Vec::new(),
@@ -94,55 +69,43 @@ impl RadioGroup {
         self
     }
 
-    /// Builder shorthand: replace the style.
-    pub fn with_style(mut self, style: RadioStyle) -> Self {
-        self.style = style;
-        self
-    }
-
-    /// Builder shorthand: disable or enable interaction.
-    pub fn with_disabled(mut self, disabled: bool) -> Self {
-        self.state.disabled = disabled;
-        self
-    }
-
     /// The active option, if any.
     pub fn selected(&self) -> Option<usize> {
         self.selected
     }
 
-    fn body_height(&self) -> usize {
-        self.state.area.height as usize
+    fn body_height(&self, area: Rect) -> usize {
+        area.height as usize
     }
 
-    fn clamp_view(&mut self) {
+    fn clamp_view(&mut self, area: Rect) {
         let (cursor, offset) = clamp_view(
             self.state.cursor,
             self.state.offset,
-            self.body_height(),
+            self.body_height(area),
             self.children.len(),
         );
         self.state.cursor = cursor;
         self.state.offset = offset;
     }
 
-    fn pick(&mut self, index: usize) -> Outcome {
+    fn pick(&mut self, index: usize, area: Rect) -> Outcome {
         if self.children.is_empty() {
             return Outcome::Ignored;
         }
         let index = index.min(self.children.len() - 1);
         self.state.cursor = index;
-        self.clamp_view();
+        self.clamp_view(area);
         self.selected = Some(index);
         Outcome::Consumed
     }
 
-    fn move_cursor(&mut self, index: usize) -> Outcome {
+    fn move_cursor(&mut self, index: usize, area: Rect) -> Outcome {
         if self.children.is_empty() {
             return Outcome::Ignored;
         }
         self.state.cursor = index.min(self.children.len() - 1);
-        self.clamp_view();
+        self.clamp_view(area);
         Outcome::Consumed
     }
 }
@@ -153,6 +116,9 @@ impl Default for RadioGroup {
     }
 }
 
+terminalui_core::view_kind!(RadioGroup => "radio_group");
+terminalui_core::impl_style_capabilities!(RadioGroup: Text, Interaction);
+
 impl View for RadioGroup {
     fn as_any(&mut self) -> &mut dyn Any {
         self
@@ -162,18 +128,14 @@ impl View for RadioGroup {
         self
     }
 
-    fn kind(&self) -> &'static str {
-        "radio_group"
-    }
-
     fn outline(&self) -> Option<String> {
         let selected = self
             .selected
             .map(|index| index.to_string())
             .unwrap_or_else(|| "none".to_string());
         Some(format!(
-            "selected={}, offset={}, disabled={}",
-            selected, self.state.offset, self.state.disabled
+            "selected={}, offset={}",
+            selected, self.state.offset
         ))
     }
 
@@ -186,20 +148,72 @@ impl View for RadioGroup {
     }
 
     fn render(&mut self, area: Rect, buf: &mut Buffer, cx: &mut Context, theme: &Theme) {
-        self.state.focused = !self.state.disabled && cx.is_focused();
-        self.state.area = area;
+        let _focused = cx.is_focused();
         if area.width == 0 || area.height == 0 {
             return;
         }
-        self.clamp_view();
-        let highlight_bg = self.style.highlight_bg.unwrap_or(theme.muted);
-        let highlight_fg = self.style.highlight_fg.unwrap_or(theme.foreground);
-        let on_color = self.style.on.unwrap_or(theme.primary);
-        let off_color = self.style.off.unwrap_or(theme.foreground);
-        let bold = self.style.bold.unwrap_or(true);
+        self.clamp_view(area);
+        let rules = cx.resolved_styles();
+        let color = |kind: fn(&terminalui_core::Style) -> Option<&terminalui_core::StyleColor>,
+                     fallback| {
+            rules
+                .iter()
+                .rev()
+                .find_map(|rule| kind(rule))
+                .map(|color| color.resolve(theme))
+                .unwrap_or(fallback)
+        };
+        let highlight_bg = color(
+            |rule| {
+                if let terminalui_core::Style::HighlightBackground(color) = rule {
+                    Some(color)
+                } else {
+                    None
+                }
+            },
+            theme.muted,
+        );
+        let highlight_fg = color(
+            |rule| {
+                if let terminalui_core::Style::HighlightForeground(color) = rule {
+                    Some(color)
+                } else {
+                    None
+                }
+            },
+            theme.foreground,
+        );
+        let on_color = color(
+            |rule| {
+                if let terminalui_core::Style::On(color) = rule {
+                    Some(color)
+                } else {
+                    None
+                }
+            },
+            theme.primary,
+        );
+        let off_color = color(
+            |rule| {
+                if let terminalui_core::Style::Off(color) = rule {
+                    Some(color)
+                } else {
+                    None
+                }
+            },
+            theme.foreground,
+        );
+        let bold = rules
+            .iter()
+            .rev()
+            .find_map(|rule| match rule {
+                terminalui_core::Style::BoldCurrent(value) => Some(*value),
+                _ => None,
+            })
+            .unwrap_or(true);
         self.hit_areas.clear();
 
-        let visible = self.body_height();
+        let visible = self.body_height(area);
         for visible_index in 0..visible {
             let index = self.state.offset + visible_index;
             let Some(child) = self.children.get_mut(index) else {
@@ -207,7 +221,7 @@ impl View for RadioGroup {
             };
             let y = area.y + visible_index as u16;
             let active = self.selected == Some(index);
-            let highlighted = index == self.state.cursor && self.state.focused;
+            let highlighted = index == self.state.cursor && cx.focused();
             let mut row_style = Style::default();
             if highlighted {
                 row_style = row_style.bg(highlight_bg).fg(highlight_fg);
@@ -217,7 +231,7 @@ impl View for RadioGroup {
             }
             let row_rect = Rect::new(area.x, y, area.width, 1);
             buf.set_style(row_rect, row_style);
-            let glyph_color = if self.state.disabled {
+            let glyph_color = if cx.has_interaction(terminalui_core::InteractionState::Disabled) {
                 theme.muted
             } else if active {
                 on_color
@@ -227,32 +241,32 @@ impl View for RadioGroup {
             let glyph = if active { "(●)" } else { "( )" };
             buf.set_string(area.x, y, glyph, Style::default().fg(glyph_color));
             let content = Rect::new(area.x + 4, y, area.width.saturating_sub(4), 1);
-            child.view.render(content, buf, cx, theme);
+            child.render(content, buf, cx, theme);
             self.hit_areas.push(row_rect);
         }
     }
 
     fn handle_event(&mut self, event: &InputEvent, cx: &mut Context) -> Outcome {
-        self.state.focused = !self.state.disabled && cx.is_focused();
-        if self.state.disabled {
+        let _focused = cx.is_focused();
+        if cx.has_interaction(terminalui_core::InteractionState::Disabled) {
             return Outcome::Ignored;
         }
         match event {
             InputEvent::Key(key) => {
-                if !self.state.focused || key.kind != KeyEventKind::Press {
+                if !cx.focused() || key.kind != KeyEventKind::Press {
                     return Outcome::Ignored;
                 }
                 match key.code {
                     KeyCode::Up => {
                         let index = self.state.cursor.saturating_sub(1);
-                        self.move_cursor(index)
+                        self.move_cursor(index, cx.area())
                     }
-                    KeyCode::Down => self.move_cursor(self.state.cursor + 1),
-                    KeyCode::Home => self.move_cursor(0),
-                    KeyCode::End => self.move_cursor(usize::MAX),
+                    KeyCode::Down => self.move_cursor(self.state.cursor + 1, cx.area()),
+                    KeyCode::Home => self.move_cursor(0, cx.area()),
+                    KeyCode::End => self.move_cursor(usize::MAX, cx.area()),
                     KeyCode::Enter | KeyCode::Char(' ') => {
                         let index = self.state.cursor;
-                        self.pick(index)
+                        self.pick(index, cx.area())
                     }
                     _ => Outcome::Ignored,
                 }
@@ -266,7 +280,7 @@ impl View for RadioGroup {
                     .iter()
                     .position(|rect| rect.contains(Position::new(mouse.column, mouse.row)));
                 match hit {
-                    Some(index) => self.pick(index),
+                    Some(index) => self.pick(index, cx.area()),
                     None => Outcome::Ignored,
                 }
             }
@@ -275,15 +289,12 @@ impl View for RadioGroup {
     }
 
     fn focusable(&self) -> bool {
-        !self.state.disabled
+        true
     }
 
-    fn activate(&mut self, _cx: &Context) -> bool {
-        if self.state.disabled {
-            return false;
-        }
+    fn activate(&mut self, cx: &Context) -> bool {
         let index = self.state.cursor;
-        self.pick(index);
+        self.pick(index, cx.area());
         true
     }
 }

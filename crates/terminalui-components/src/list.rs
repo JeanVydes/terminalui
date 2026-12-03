@@ -2,8 +2,8 @@
 use crossterm::event::{KeyCode, KeyEventKind, MouseButton, MouseEventKind};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
-use ratatui::style::{Color, Modifier, Style};
-use serde::Serialize;
+use ratatui::style::{Modifier, Style};
+use serde::{Deserialize, Serialize};
 use std::any::Any;
 
 use terminalui_core::input::InputEvent;
@@ -13,7 +13,7 @@ use terminalui_core::{node, Context, Node, Outcome, Text, View};
 use super::scroll::{render_scrollbar, Scroll, ScrollbarStyle};
 
 /// How each item is prefixed.
-#[derive(Default, Serialize)]
+#[derive(Default, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Marker {
@@ -33,46 +33,24 @@ pub enum Marker {
     View(Node),
 }
 
-/// Public state of the list: selection, scroll offset and focus.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+/// Public state of the list: selection, scroll offset.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct ListState {
-    /// Last rendered area, set during render.
-    pub area: Rect,
     /// Index of the highlighted item.
     pub selected: usize,
     /// First visible item when the list overflows.
     pub offset: usize,
-    /// Whether the list would hold focus by the tree.
-    pub focused: bool,
-}
-
-/// Per-instance overrides for a list. Defaults match the theme.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-pub struct ListStyle {
-    /// Normal item text color. Defaults to `theme.foreground`.
-    pub foreground: Option<Color>,
-    /// Highlighted item text color. Defaults to `theme.background`.
-    pub selected_fg: Option<Color>,
-    /// Highlighted item background. Defaults to `theme.primary`.
-    pub selected_bg: Option<Color>,
-    /// Marker color. Defaults to `theme.muted`.
-    pub marker: Option<Color>,
-    /// Render the highlighted item in bold.
-    pub bold: Option<bool>,
-    /// Scrollbar drawn when items overflow the visible height. Auto-hides
-    /// when everything fits. Default [`ScrollbarStyle::default()`].
-    pub scrollbar: Option<ScrollbarStyle>,
 }
 
 /// A selectable vertical list. Items are arbitrary views (usually
 /// [`Text`]); selection is by index and reported through keyboard or mouse
 /// interaction. Hosts that need typed activation read [`List::selected`].
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct List {
     /// How each item is prefixed.
     pub marker: Marker,
-    /// Per-instance overrides; defaults match the theme.
-    pub style: ListStyle,
     /// Public state: selection and visibility.
     pub state: ListState,
     children: Vec<Node>,
@@ -151,12 +129,9 @@ impl List {
     pub fn new(children: Vec<Node>) -> Self {
         Self {
             marker: Marker::Bullet,
-            style: ListStyle::default(),
             state: ListState {
-                area: Rect::new(0, 0, 0, 0),
                 selected: 0,
                 offset: 0,
-                focused: false,
             },
             children,
             hit_areas: Vec::new(),
@@ -169,41 +144,35 @@ impl List {
         self
     }
 
-    /// Builder shorthand: replace the style.
-    pub fn with_style(mut self, style: ListStyle) -> Self {
-        self.style = style;
-        self
-    }
-
     /// The highlighted item index.
     pub fn selected(&self) -> usize {
         self.state.selected
     }
 
-    fn body_height(&self) -> usize {
-        self.state.area.height as usize
+    fn body_height(&self, area: Rect) -> usize {
+        area.height as usize
     }
 
-    fn clamp_view(&mut self) {
+    fn clamp_view(&mut self, area: Rect) {
         let (selected, offset) = super::scroll::clamp_view(
             self.state.selected,
             self.state.offset,
-            self.body_height(),
+            self.body_height(area),
             self.children.len(),
         );
         self.state.selected = selected;
         self.state.offset = offset;
     }
 
-    fn sync_child_visibility(&mut self) {
+    fn sync_child_visibility(&mut self, area: Rect) {
         let first = self.state.offset;
-        let last = first.saturating_add(self.body_height());
+        let last = first.saturating_add(self.body_height(area));
         for (index, child) in self.children.iter_mut().enumerate() {
             child.set_hidden(index < first || index >= last);
         }
     }
 
-    fn select(&mut self, index: usize) -> Outcome {
+    fn select(&mut self, index: usize, area: Rect) -> Outcome {
         if self.children.is_empty() {
             return Outcome::Ignored;
         }
@@ -212,10 +181,13 @@ impl List {
             return Outcome::Ignored;
         }
         self.state.selected = index;
-        self.clamp_view();
+        self.clamp_view(area);
         Outcome::Consumed
     }
 }
+
+terminalui_core::view_kind!(List => "list");
+terminalui_core::impl_style_capabilities!(List: Text, Scroll);
 
 impl View for List {
     fn as_any(&mut self) -> &mut dyn Any {
@@ -224,10 +196,6 @@ impl View for List {
 
     fn as_any_ref(&self) -> &dyn Any {
         self
-    }
-
-    fn kind(&self) -> &'static str {
-        "list"
     }
 
     fn outline(&self) -> Option<String> {
@@ -246,14 +214,76 @@ impl View for List {
     }
 
     fn render(&mut self, area: Rect, buf: &mut Buffer, cx: &mut Context, theme: &Theme) {
-        self.state.area = area;
-        self.state.focused = cx.is_focused();
-        self.clamp_view();
-        let foreground = self.style.foreground.unwrap_or(theme.foreground);
-        let selected_fg = self.style.selected_fg.unwrap_or(theme.background);
-        let selected_bg = self.style.selected_bg.unwrap_or(theme.primary);
-        let marker_color = self.style.marker.unwrap_or(theme.muted);
-        let bold = self.style.bold.unwrap_or(true);
+        let _focused = cx.is_focused();
+        self.clamp_view(area);
+        let rules = cx.resolved_styles();
+        let color = |kind: fn(&terminalui_core::Style) -> Option<&terminalui_core::StyleColor>,
+                     fallback| {
+            rules
+                .iter()
+                .rev()
+                .find_map(|rule| kind(rule))
+                .map(|color| color.resolve(theme))
+                .unwrap_or(fallback)
+        };
+        let foreground = color(
+            |rule| {
+                if let terminalui_core::Style::Foreground(color) = rule {
+                    Some(color)
+                } else {
+                    None
+                }
+            },
+            theme.foreground,
+        );
+        let selected_fg = color(
+            |rule| {
+                if let terminalui_core::Style::SelectedForeground(color) = rule {
+                    Some(color)
+                } else {
+                    None
+                }
+            },
+            theme.background,
+        );
+        let selected_bg = color(
+            |rule| {
+                if let terminalui_core::Style::SelectedBackground(color) = rule {
+                    Some(color)
+                } else {
+                    None
+                }
+            },
+            theme.primary,
+        );
+        let marker_color = color(
+            |rule| {
+                if let terminalui_core::Style::Marker(color) = rule {
+                    Some(color)
+                } else {
+                    None
+                }
+            },
+            theme.muted,
+        );
+        let bold = rules
+            .iter()
+            .rev()
+            .find_map(|rule| match rule {
+                terminalui_core::Style::BoldSelected(value) => Some(*value),
+                _ => None,
+            })
+            .unwrap_or(true);
+        let scrollbar_style = rules
+            .iter()
+            .rev()
+            .find_map(|rule| match rule {
+                terminalui_core::Style::Scrollbar(styles) => {
+                    Some(ScrollbarStyle::from_styles(styles, theme))
+                }
+                _ => None,
+            })
+            .unwrap_or_default();
         let body = area.height as usize;
         let overflow = self.children.len() > body;
         let row_width = if overflow {
@@ -298,11 +328,10 @@ impl View for List {
                 row_width.saturating_sub(prefix_width),
                 1,
             );
-            child.view.render(item_rect, buf, cx, theme);
+            child.render(item_rect, buf, cx, theme);
             self.hit_areas.push(row_rect);
         }
         if overflow {
-            let style = self.style.scrollbar.clone().unwrap_or_default();
             let mut scroll = Scroll::new(body, self.children.len());
             scroll.offset = self.state.offset;
             render_scrollbar(
@@ -313,33 +342,34 @@ impl View for List {
                     1,
                     area.height,
                 ),
-                &style,
+                &scrollbar_style,
                 theme,
                 &scroll,
             );
         }
-        self.sync_child_visibility();
+        self.sync_child_visibility(area);
     }
 
     fn handle_event(&mut self, event: &InputEvent, cx: &mut Context) -> Outcome {
         let focused = cx.is_focused();
-        self.state.focused = focused;
+        let _focused = focused;
         if self.children.is_empty() {
             return Outcome::Ignored;
         }
-        let body = self.body_height().max(1);
+        let area = cx.area();
+        let body = self.body_height(area).max(1);
         match event {
             InputEvent::Key(key) => {
                 if !focused || key.kind != KeyEventKind::Press {
                     return Outcome::Ignored;
                 }
                 match key.code {
-                    KeyCode::Up => self.select(self.state.selected.saturating_sub(1)),
-                    KeyCode::Down => self.select(self.state.selected + 1),
-                    KeyCode::PageUp => self.select(self.state.selected.saturating_sub(body)),
-                    KeyCode::PageDown => self.select(self.state.selected + body),
-                    KeyCode::Home => self.select(0),
-                    KeyCode::End => self.select(self.children.len() - 1),
+                    KeyCode::Up => self.select(self.state.selected.saturating_sub(1), area),
+                    KeyCode::Down => self.select(self.state.selected + 1, area),
+                    KeyCode::PageUp => self.select(self.state.selected.saturating_sub(body), area),
+                    KeyCode::PageDown => self.select(self.state.selected + body, area),
+                    KeyCode::Home => self.select(0, area),
+                    KeyCode::End => self.select(self.children.len() - 1, area),
                     KeyCode::Enter => Outcome::Consumed,
                     _ => Outcome::Ignored,
                 }
@@ -355,7 +385,7 @@ impl View for List {
                 match hit {
                     Some(index) => {
                         self.state.selected = self.state.offset + index;
-                        self.clamp_view();
+                        self.clamp_view(area);
                         Outcome::Consumed
                     }
                     None => Outcome::Ignored,

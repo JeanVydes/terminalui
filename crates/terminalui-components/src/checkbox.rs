@@ -2,8 +2,8 @@
 use crossterm::event::{KeyCode, KeyEventKind, MouseButton, MouseEventKind};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Style};
-use serde::Serialize;
+use ratatui::style::Style;
+use serde::{Deserialize, Serialize};
 use std::any::Any;
 
 use terminalui_core::input::InputEvent;
@@ -13,59 +13,20 @@ use terminalui_core::{node, Context, Node, Outcome, Text, View};
 use super::chrome::{draw_box, Border, Chrome, Padding, Radius};
 use super::layout::{row, Align};
 
-/// Per-instance overrides for a checkbox. Defaults match the theme.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct CheckboxStyle {
-    /// Glyph color when checked. Defaults to `theme.success`.
-    pub checked: Option<Color>,
-    /// Glyph color when unchecked. Defaults to `theme.foreground`.
-    pub foreground: Option<Color>,
-    /// Box background. Defaults to none (transparent).
-    pub background: Option<Color>,
-    /// Box border. Default: none.
-    pub border: Option<Border>,
-    /// Radius of the box. Default: none.
-    pub radius: Radius,
-    /// Glyph for the checked state. Default `[x]`.
-    pub checked_glyph: char,
-    /// Glyph for the unchecked state. Default `[ ]`.
-    pub unchecked_glyph: char,
-}
-
-impl Default for CheckboxStyle {
-    fn default() -> Self {
-        Self {
-            checked: None,
-            foreground: None,
-            background: None,
-            border: None,
-            radius: Radius::None,
-            checked_glyph: 'x',
-            unchecked_glyph: ' ',
-        }
-    }
-}
-
-/// Public state of the checkbox: area, checked, focus and disabled.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+/// Public state of the checkbox: area, checked.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct CheckboxState {
-    /// Last rendered area, set during render.
-    pub area: Rect,
     /// Whether the box is currently checked.
     pub checked: bool,
-    /// Whether the checkbox would hold focus by the tree.
-    pub focused: bool,
-    /// Whether interaction is disabled.
-    pub disabled: bool,
 }
 
 /// A labelled toggle with `[x]` / `[ ]` glyphs.
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Checkbox {
-    /// Public state: area, checked, focus and disabled.
+    /// Public state: checked.
     pub state: CheckboxState,
-    /// Per-instance overrides; defaults match the theme.
-    pub style: CheckboxStyle,
     children: Vec<Node>,
 }
 
@@ -80,13 +41,7 @@ impl Checkbox {
     /// Compose a checkbox from arbitrary views as its label.
     pub fn new(children: Vec<Node>) -> Self {
         Self {
-            state: CheckboxState {
-                area: Rect::new(0, 0, 0, 0),
-                checked: false,
-                focused: false,
-                disabled: false,
-            },
-            style: CheckboxStyle::default(),
+            state: CheckboxState { checked: false },
             children,
         }
     }
@@ -97,18 +52,6 @@ impl Checkbox {
         self
     }
 
-    /// Builder shorthand: disable or enable interaction.
-    pub fn with_disabled(mut self, disabled: bool) -> Self {
-        self.state.disabled = disabled;
-        self
-    }
-
-    /// Builder shorthand: replace the style.
-    pub fn with_style(mut self, style: CheckboxStyle) -> Self {
-        self.style = style;
-        self
-    }
-
     /// Whether the box is checked.
     pub fn is_checked(&self) -> bool {
         self.state.checked
@@ -116,13 +59,13 @@ impl Checkbox {
 
     /// Flip the checked state.
     pub fn toggle(&mut self) -> bool {
-        if self.state.disabled {
-            return self.state.checked;
-        }
         self.state.checked = !self.state.checked;
         self.state.checked
     }
 }
+
+terminalui_core::view_kind!(Checkbox => "checkbox");
+terminalui_core::impl_style_capabilities!(Checkbox: Surface, Border, Text, Interaction);
 
 impl View for Checkbox {
     fn as_any(&mut self) -> &mut dyn Any {
@@ -133,15 +76,8 @@ impl View for Checkbox {
         self
     }
 
-    fn kind(&self) -> &'static str {
-        "checkbox"
-    }
-
     fn outline(&self) -> Option<String> {
-        Some(format!(
-            "on={}, disabled={}",
-            self.state.checked, self.state.disabled
-        ))
+        Some(format!("on={}", self.state.checked))
     }
 
     fn children(&self) -> &[Node] {
@@ -153,16 +89,102 @@ impl View for Checkbox {
     }
 
     fn render(&mut self, area: Rect, buf: &mut Buffer, cx: &mut Context, theme: &Theme) {
-        self.state.focused = if self.state.disabled {
-            false
-        } else {
-            cx.is_focused()
+        let _focused = cx.is_focused();
+        let rules = cx.resolved_styles();
+        let color = |kind: fn(&terminalui_core::Style) -> Option<&terminalui_core::StyleColor>,
+                     fallback| {
+            rules
+                .iter()
+                .rev()
+                .find_map(|rule| kind(rule))
+                .map(|color| color.resolve(theme))
+                .unwrap_or(fallback)
         };
-        self.state.area = area;
+        let background = rules.iter().rev().find_map(|rule| match rule {
+            terminalui_core::Style::Background(color) => Some(color.resolve(theme)),
+            _ => None,
+        });
+        let border = rules.iter().rev().find_map(|rule| match rule {
+            terminalui_core::Style::Border {
+                color,
+                kind,
+                radius,
+            } => {
+                let set = match kind {
+                    terminalui_core::BorderKind::None => return None,
+                    terminalui_core::BorderKind::Plain => super::chrome::BorderSet::Plain,
+                    terminalui_core::BorderKind::Rounded => super::chrome::BorderSet::Rounded,
+                    terminalui_core::BorderKind::Double => super::chrome::BorderSet::Double,
+                    terminalui_core::BorderKind::Thick => super::chrome::BorderSet::Thick,
+                };
+                Some(Border {
+                    set,
+                    color: color.as_ref().map(|color| color.resolve(theme)),
+                    radius: match radius {
+                        terminalui_core::CornerRadius::None => Radius::None,
+                        _ => Radius::Small,
+                    },
+                })
+            }
+            _ => None,
+        });
+        let radius = rules
+            .iter()
+            .rev()
+            .find_map(|rule| match rule {
+                terminalui_core::Style::Radius(radius) => Some(match radius {
+                    terminalui_core::CornerRadius::None => Radius::None,
+                    _ => Radius::Small,
+                }),
+                _ => None,
+            })
+            .unwrap_or(Radius::None);
+        let checked_color = color(
+            |rule| {
+                if let terminalui_core::Style::Checked(color) = rule {
+                    Some(color)
+                } else {
+                    None
+                }
+            },
+            theme.success,
+        );
+        let fg = color(
+            |rule| {
+                if let terminalui_core::Style::Foreground(color) = rule {
+                    Some(color)
+                } else {
+                    None
+                }
+            },
+            theme.foreground,
+        );
+        let glyph_char =
+            |kind: fn(&terminalui_core::Style) -> Option<terminalui_core::StyleGlyph>, fallback| {
+                rules
+                    .iter()
+                    .rev()
+                    .find_map(|rule| kind(rule))
+                    .map(|glyph| match glyph {
+                        terminalui_core::StyleGlyph::Space => ' ',
+                        terminalui_core::StyleGlyph::Dot => '·',
+                        terminalui_core::StyleGlyph::Bullet => '•',
+                        terminalui_core::StyleGlyph::Bar => '─',
+                        terminalui_core::StyleGlyph::VerticalBar => '│',
+                        terminalui_core::StyleGlyph::Slash => '/',
+                        terminalui_core::StyleGlyph::Backslash => '\\',
+                        terminalui_core::StyleGlyph::Arrow => '→',
+                        terminalui_core::StyleGlyph::Chevron => '›',
+                        terminalui_core::StyleGlyph::Check => '✓',
+                        terminalui_core::StyleGlyph::Cross => '×',
+                        terminalui_core::StyleGlyph::Block => '█',
+                    })
+                    .unwrap_or(fallback)
+            };
         let chrome = Chrome {
-            background: self.style.background,
-            border: self.style.border.map(|border| {
-                if self.state.focused {
+            background,
+            border: border.map(|border| {
+                if cx.focused() {
                     Border {
                         color: Some(theme.accent),
                         ..border
@@ -171,16 +193,14 @@ impl View for Checkbox {
                     border
                 }
             }),
-            radius: self.style.radius,
+            radius,
             padding: Padding::default(),
             border_gradient: None,
             fill_gradient: None,
         };
         let inner = draw_box(buf, area, &chrome, theme);
-        let checked_color = self.style.checked.unwrap_or(theme.success);
-        let fg = self.style.foreground.unwrap_or(theme.foreground);
         let y = inner.y + inner.height / 2;
-        let box_color = if self.state.disabled {
+        let box_color = if cx.has_interaction(terminalui_core::InteractionState::Disabled) {
             theme.muted
         } else if self.state.checked {
             checked_color
@@ -188,9 +208,27 @@ impl View for Checkbox {
             fg
         };
         let glyph = if self.state.checked {
-            self.style.checked_glyph
+            glyph_char(
+                |rule| {
+                    if let terminalui_core::Style::CheckedGlyph(glyph) = rule {
+                        Some(*glyph)
+                    } else {
+                        None
+                    }
+                },
+                'x',
+            )
         } else {
-            self.style.unchecked_glyph
+            glyph_char(
+                |rule| {
+                    if let terminalui_core::Style::UncheckedGlyph(glyph) = rule {
+                        Some(*glyph)
+                    } else {
+                        None
+                    }
+                },
+                ' ',
+            )
         };
         buf.set_string(
             inner.x,
@@ -203,21 +241,17 @@ impl View for Checkbox {
     }
 
     fn handle_event(&mut self, event: &InputEvent, cx: &mut Context) -> Outcome {
-        self.state.focused = if self.state.disabled {
-            false
-        } else {
-            cx.is_focused()
-        };
-        if self.state.disabled {
+        let _focused = cx.is_focused();
+        if cx.has_interaction(terminalui_core::InteractionState::Disabled) {
             return Outcome::Ignored;
         }
         match event {
             InputEvent::Mouse(mouse) => {
                 let is_click = matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left));
-                let inside = mouse.column >= self.state.area.x
-                    && mouse.column < self.state.area.x.saturating_add(self.state.area.width)
-                    && mouse.row >= self.state.area.y
-                    && mouse.row < self.state.area.y.saturating_add(self.state.area.height);
+                let inside = mouse.column >= cx.area().x
+                    && mouse.column < cx.area().x.saturating_add(cx.area().width)
+                    && mouse.row >= cx.area().y
+                    && mouse.row < cx.area().y.saturating_add(cx.area().height);
                 if is_click && inside {
                     self.toggle();
                     return Outcome::Consumed;
@@ -225,7 +259,7 @@ impl View for Checkbox {
                 Outcome::Ignored
             }
             InputEvent::Key(key) => {
-                if !self.state.focused || key.kind != KeyEventKind::Press {
+                if !cx.focused() || key.kind != KeyEventKind::Press {
                     return Outcome::Ignored;
                 }
                 if matches!(key.code, KeyCode::Enter | KeyCode::Char(' ')) {
@@ -249,7 +283,7 @@ impl View for Checkbox {
     }
 
     fn focusable(&self) -> bool {
-        !self.state.disabled
+        true
     }
 
     fn activate(&mut self, _cx: &Context) -> bool {

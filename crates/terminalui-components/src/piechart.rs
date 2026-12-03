@@ -6,7 +6,7 @@ use crossterm::event::MouseEventKind;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use terminalui_core::input::InputEvent;
 use terminalui_core::theme::Theme;
@@ -22,7 +22,8 @@ const BRAILLE_ORDER: [u8; 8] = [0, 7, 2, 5, 1, 6, 3, 4];
 const BRAILLE_RANK: [usize; 8] = [0, 4, 2, 6, 7, 3, 5, 1];
 
 /// One category in a pie chart.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct PieSlice {
     /// Category label shown in the legend.
     label: String,
@@ -63,18 +64,14 @@ impl PieSlice {
 }
 
 /// Last rendered geometry of a pie chart.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct PieChartState {
-    /// Last rendered area, set during render.
-    pub area: Rect,
-    /// Whether the chart would hold focus by the tree. Charts are display-only.
-    pub focused: bool,
-}
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PieChartState {}
 
 /// A pie chart whose values, labels and colors are supplied by its host.
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct PieChart {
-    /// Last rendered area.
     pub state: PieChartState,
     children: Vec<Node>,
     slices: Vec<PieSlice>,
@@ -88,10 +85,7 @@ impl PieChart {
     /// Creates an empty chart.
     pub fn new() -> Self {
         Self {
-            state: PieChartState {
-                area: Rect::new(0, 0, 0, 0),
-                focused: false,
-            },
+            state: PieChartState {},
             children: Vec::new(),
             slices: Vec::new(),
             presentation: RenderStyle::Native,
@@ -203,6 +197,8 @@ impl Default for PieChart {
     }
 }
 
+terminalui_core::view_kind!(PieChart => "pie_chart");
+
 impl View for PieChart {
     fn as_any(&mut self) -> &mut dyn Any {
         self
@@ -210,10 +206,6 @@ impl View for PieChart {
 
     fn as_any_ref(&self) -> &dyn Any {
         self
-    }
-
-    fn kind(&self) -> &'static str {
-        "pie_chart"
     }
 
     fn children(&self) -> &[Node] {
@@ -228,7 +220,6 @@ impl View for PieChart {
         if area.width == 0 || area.height == 0 {
             return;
         }
-        self.state.area = area;
         buf.set_style(area, Style::default().bg(theme.background));
         let caption_height = u16::from(!self.children.is_empty());
         if caption_height > 0 {
@@ -268,17 +259,17 @@ impl View for PieChart {
             buf,
             theme,
         );
-        self.paint_hover(buf, theme);
+        self.paint_hover(area, buf, theme);
     }
 
-    fn handle_event(&mut self, event: &InputEvent, _cx: &mut Context) -> Outcome {
+    fn handle_event(&mut self, event: &InputEvent, cx: &mut Context) -> Outcome {
         let InputEvent::Mouse(mouse) = event else {
             return Outcome::Ignored;
         };
         if mouse.kind != MouseEventKind::Moved {
             return Outcome::Ignored;
         }
-        let area = self.state.area;
+        let area = cx.area();
         let x = i32::from(mouse.column) - self.pointer_origin.0;
         let y = i32::from(mouse.row) - self.pointer_origin.1;
         let next = self.slice_at(area, x, y);
@@ -334,7 +325,7 @@ impl PieChart {
         })
     }
 
-    fn paint_hover(&self, buf: &mut Buffer, theme: &Theme) {
+    fn paint_hover(&self, area: Rect, buf: &mut Buffer, theme: &Theme) {
         let Some((index, pointer_x, pointer_y)) = self.hovered else {
             return;
         };
@@ -356,11 +347,10 @@ impl PieChart {
         let text_width = UnicodeWidthStr::width(text.as_str());
         let width = u16::try_from(text_width.saturating_add(2))
             .unwrap_or(u16::MAX)
-            .min(self.state.area.width);
+            .min(area.width);
         if width < 6 {
             return;
         }
-        let area = self.state.area;
         let x = pointer_x;
         let y = pointer_y;
         let right = area.right();

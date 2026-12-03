@@ -3,41 +3,24 @@
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Style};
-use serde::Serialize;
+use ratatui::style::Style as CellStyle;
+use serde::{Deserialize, Serialize};
 use std::any::Any;
 
 use terminalui_core::input::InputEvent;
 use terminalui_core::theme::Theme;
-use terminalui_core::{Context, Outcome, View};
+use terminalui_core::{Context, Outcome, Style, View};
 
 use super::presentation::RenderStyle;
 
 const BLOCKS: [&str; 8] = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
 const ASCII_RAMP: [&str; 8] = [".", ":", "-", "=", "+", "*", "#", "@"];
 
-/// Public state of the sparkline: the last rendered area.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct SparklineState {
-    /// Last rendered area, set during render.
-    pub area: Rect,
-}
-
-/// Per-instance overrides for a sparkline. Defaults match the theme.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-pub struct SparklineStyle {
-    /// Glyph color. Defaults to `theme.accent`.
-    pub line: Option<Color>,
-}
-
 /// A tiny inline chart for table cells, stats and captions. The host feeds
 /// values in order; the last `width` of them are drawn.
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Sparkline {
-    /// Public state: the last rendered area.
-    pub state: SparklineState,
-    /// Per-instance overrides; defaults match the theme.
-    pub style: SparklineStyle,
     /// `Native` draws block glyphs; `Ascii` draws an ASCII ramp.
     pub presentation: RenderStyle,
     series: Vec<f64>,
@@ -47,22 +30,12 @@ impl Sparkline {
     /// Creates a sparkline with the given series; non-finite values are dropped.
     pub fn new(series: Vec<f64>) -> Self {
         Self {
-            state: SparklineState {
-                area: Rect::new(0, 0, 0, 0),
-            },
-            style: SparklineStyle::default(),
             presentation: RenderStyle::Native,
             series: series
                 .into_iter()
                 .filter(|value| value.is_finite())
                 .collect(),
         }
-    }
-
-    /// Builder shorthand: replace the style.
-    pub fn with_style(mut self, style: SparklineStyle) -> Self {
-        self.style = style;
-        self
     }
 
     /// Builder shorthand: pick the glyph ramp.
@@ -99,6 +72,9 @@ impl Default for Sparkline {
     }
 }
 
+terminalui_core::view_kind!(Sparkline => "sparkline");
+terminalui_core::impl_style_capabilities!(Sparkline: Surface, Text);
+
 impl View for Sparkline {
     fn as_any(&mut self) -> &mut dyn Any {
         self
@@ -106,10 +82,6 @@ impl View for Sparkline {
 
     fn as_any_ref(&self) -> &dyn Any {
         self
-    }
-
-    fn kind(&self) -> &'static str {
-        "sparkline"
     }
 
     fn outline(&self) -> Option<String> {
@@ -120,12 +92,19 @@ impl View for Sparkline {
         Some((self.series.len().min(u16::MAX as usize) as u16, 1))
     }
 
-    fn render(&mut self, area: Rect, buf: &mut Buffer, _cx: &mut Context, theme: &Theme) {
-        self.state.area = area;
+    fn render(&mut self, area: Rect, buf: &mut Buffer, cx: &mut Context, theme: &Theme) {
         if area.width == 0 || area.height == 0 || self.series.is_empty() {
             return;
         }
-        let color = self.style.line.unwrap_or(theme.accent);
+        let color = cx
+            .resolved_styles()
+            .iter()
+            .rev()
+            .find_map(|style| match style {
+                Style::Line(color) => Some(color.resolve(theme)),
+                _ => None,
+            })
+            .unwrap_or(theme.accent);
         let start = self.series.len().saturating_sub(area.width as usize);
         let visible = &self.series[start..];
         let low = visible.iter().copied().fold(f64::INFINITY, f64::min);
@@ -137,7 +116,7 @@ impl View for Sparkline {
                 area.x + column as u16,
                 y,
                 Self::glyph(self.presentation, *value, low, range),
-                Style::default().fg(color),
+                CellStyle::default().fg(color),
             );
         }
     }

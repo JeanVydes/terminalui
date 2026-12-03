@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::any::Any;
 
 use terminalui_core::input::InputEvent;
@@ -14,7 +14,7 @@ use terminalui_core::{node, Context, Node, Outcome, Text, TextStyle, View};
 use super::floating::{FloatingBox, FloatingPosition};
 
 /// Toast significance. Maps to a color via the theme, like a badge variant.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum ToastKind {
@@ -29,17 +29,17 @@ pub enum ToastKind {
 }
 
 /// Public state of the toast: area and elapsed time.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct ToastState {
-    /// Last rendered area, set during render.
-    pub area: Rect,
     /// Time elapsed since the toast was created.
     pub elapsed: Duration,
 }
 
 /// A transient notification anchored inside its area. The content is composed:
 /// pass arbitrary views to [`Toast::with_children`].
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Toast {
     /// Significance of the toast; selects the title and the accent color.
     pub kind: ToastKind,
@@ -69,7 +69,6 @@ impl Toast {
             kind,
             ttl: Duration::from_secs(4),
             state: ToastState {
-                area: Rect::new(0, 0, 0, 0),
                 elapsed: Duration::ZERO,
             },
             floating: FloatingBox::new(children).with_position(FloatingPosition::BottomRight),
@@ -110,6 +109,8 @@ impl Toast {
     }
 }
 
+terminalui_core::view_kind!(Toast => "toast");
+
 impl View for Toast {
     fn as_any(&mut self) -> &mut dyn Any {
         self
@@ -117,10 +118,6 @@ impl View for Toast {
 
     fn as_any_ref(&self) -> &dyn Any {
         self
-    }
-
-    fn kind(&self) -> &'static str {
-        "toast"
     }
 
     fn outline(&self) -> Option<String> {
@@ -139,20 +136,20 @@ impl View for Toast {
         self.floating.children_mut()
     }
 
-    fn render(&mut self, area: Rect, buf: &mut Buffer, cx: &mut Context, theme: &Theme) {
-        self.state.area = area;
+    fn render(&mut self, _area: Rect, buf: &mut Buffer, cx: &mut Context, theme: &Theme) {
         let accent = match self.kind {
             ToastKind::Info => theme.accent,
             ToastKind::Success => theme.success,
             ToastKind::Warning => theme.warning,
             ToastKind::Destructive => theme.destructive,
         };
-        self.floating.style.chrome.border = Some(super::chrome::Border {
+        let mut chrome = super::floating::floating_chrome(cx, theme);
+        chrome.border = Some(super::chrome::Border {
             set: super::chrome::BorderSet::Plain,
             color: Some(accent),
             radius: super::chrome::Radius::None,
         });
-        self.floating.render(area, buf, cx, theme);
+        self.floating.paint(buf, cx, theme, &chrome);
     }
 
     fn handle_event(&mut self, _event: &InputEvent, _cx: &mut Context) -> Outcome {

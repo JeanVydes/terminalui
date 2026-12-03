@@ -4,8 +4,8 @@
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Modifier, Style};
-use serde::Serialize;
+use ratatui::style::{Modifier, Style};
+use serde::{Deserialize, Serialize};
 use std::any::Any;
 
 use terminalui_core::input::InputEvent;
@@ -16,7 +16,7 @@ use super::icons::Icon;
 
 /// Where a step is in the flow. The host drives transitions; this component
 /// only renders them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum StepStatus {
@@ -32,7 +32,8 @@ pub enum StepStatus {
 }
 
 /// One step of a flow.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Step {
     /// The label shown next to the step glyph.
     pub label: String,
@@ -66,36 +67,18 @@ impl Step {
 }
 
 /// Public state of the stepper: the last rendered area.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct StepperState {
-    /// Last rendered area, set during render.
-    pub area: Rect,
-}
-
-/// Per-instance overrides for a stepper. Defaults match the theme.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-pub struct StepperStyle {
-    /// Pending step color. Defaults to `theme.muted`.
-    pub pending: Option<Color>,
-    /// Active step color. Defaults to `theme.accent`.
-    pub active: Option<Color>,
-    /// Done step color. Defaults to `theme.success`.
-    pub done: Option<Color>,
-    /// Failed step color. Defaults to `theme.destructive`.
-    pub failed: Option<Color>,
-    /// Connector line color. Defaults to `theme.border`.
-    pub connector: Option<Color>,
-}
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct StepperState {}
 
 /// The steps for one flow, in order, one row high.
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Stepper {
     /// The steps, in order.
     pub steps: Vec<Step>,
     /// Public state: the last rendered area.
     pub state: StepperState,
-    /// Per-instance overrides; defaults match the theme.
-    pub style: StepperStyle,
 }
 
 impl Stepper {
@@ -103,17 +86,8 @@ impl Stepper {
     pub fn new(steps: Vec<Step>) -> Self {
         Self {
             steps,
-            state: StepperState {
-                area: Rect::new(0, 0, 0, 0),
-            },
-            style: StepperStyle::default(),
+            state: StepperState {},
         }
-    }
-
-    /// Builder shorthand: replace the style.
-    pub fn with_style(mut self, style: StepperStyle) -> Self {
-        self.style = style;
-        self
     }
 
     /// Replace the steps wholesale.
@@ -135,6 +109,9 @@ impl Default for Stepper {
     }
 }
 
+terminalui_core::view_kind!(Stepper => "stepper");
+terminalui_core::impl_style_capabilities!(Stepper: Text);
+
 impl View for Stepper {
     fn as_any(&mut self) -> &mut dyn Any {
         self
@@ -142,10 +119,6 @@ impl View for Stepper {
 
     fn as_any_ref(&self) -> &dyn Any {
         self
-    }
-
-    fn kind(&self) -> &'static str {
-        "stepper"
     }
 
     fn outline(&self) -> Option<String> {
@@ -165,16 +138,70 @@ impl View for Stepper {
         Some((width, 1))
     }
 
-    fn render(&mut self, area: Rect, buf: &mut Buffer, _cx: &mut Context, theme: &Theme) {
-        self.state.area = area;
+    fn render(&mut self, area: Rect, buf: &mut Buffer, cx: &mut Context, theme: &Theme) {
         if area.width == 0 || area.height == 0 {
             return;
         }
-        let pending = self.style.pending.unwrap_or(theme.muted);
-        let active = self.style.active.unwrap_or(theme.accent);
-        let done = self.style.done.unwrap_or(theme.success);
-        let failed = self.style.failed.unwrap_or(theme.destructive);
-        let connector = self.style.connector.unwrap_or(theme.border);
+        let rules = cx.resolved_styles();
+        let color = |kind: fn(&terminalui_core::Style) -> Option<&terminalui_core::StyleColor>,
+                     fallback| {
+            rules
+                .iter()
+                .rev()
+                .find_map(|rule| kind(rule))
+                .map(|color| color.resolve(theme))
+                .unwrap_or(fallback)
+        };
+        let pending = color(
+            |rule| {
+                if let terminalui_core::Style::Pending(color) = rule {
+                    Some(color)
+                } else {
+                    None
+                }
+            },
+            theme.muted,
+        );
+        let active = color(
+            |rule| {
+                if let terminalui_core::Style::ActiveColor(color) = rule {
+                    Some(color)
+                } else {
+                    None
+                }
+            },
+            theme.accent,
+        );
+        let done = color(
+            |rule| {
+                if let terminalui_core::Style::Done(color) = rule {
+                    Some(color)
+                } else {
+                    None
+                }
+            },
+            theme.success,
+        );
+        let failed = color(
+            |rule| {
+                if let terminalui_core::Style::Failed(color) = rule {
+                    Some(color)
+                } else {
+                    None
+                }
+            },
+            theme.destructive,
+        );
+        let connector = color(
+            |rule| {
+                if let terminalui_core::Style::Connector(color) = rule {
+                    Some(color)
+                } else {
+                    None
+                }
+            },
+            theme.border,
+        );
         let right = area.x + area.width;
         let mut x = area.x;
         let mut previous_status = StepStatus::Done;

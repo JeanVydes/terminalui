@@ -10,7 +10,7 @@ use crossterm::event::{KeyCode, KeyEventKind, MouseButton, MouseEventKind};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::any::Any;
 
 use terminalui_core::input::InputEvent;
@@ -19,7 +19,7 @@ use terminalui_core::{Context, Outcome, View};
 
 use super::chrome::{draw_box, Chrome, Padding};
 use super::linefield::LineField;
-use super::menu::{row_colors, MenuStyle};
+use super::menu::row_colors;
 use super::scroll::{clamp_view, render_scrollbar, Scroll};
 
 const MAX_VISIBLE: usize = 8;
@@ -27,7 +27,8 @@ const MAX_VISIBLE: usize = 8;
 /// One command offered by the host. `detail` is muted text right-aligned on
 /// the row (a group, a path, a shortcut). Disabled commands render muted and
 /// are skipped by navigation.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Command {
     /// Displayed label; what fuzzy matching runs over.
     pub label: String,
@@ -60,13 +61,10 @@ impl Command {
     }
 }
 
-/// Public state of the palette: area, focus, open, highlight and scroll offset.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+/// Public state of the palette: area, open, highlight and scroll offset.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct PaletteState {
-    /// Last rendered area, set during render.
-    pub area: Rect,
-    /// Whether the field would hold focus by the tree.
-    pub focused: bool,
     /// Whether the palette is open.
     pub open: bool,
     /// Index of the highlighted command in the filtered view.
@@ -76,18 +74,15 @@ pub struct PaletteState {
 }
 
 /// The palette. Rendered over everything when open; inert when closed.
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct CommandPalette {
-    /// Public state: area, focus, open, highlight and offset.
+    /// Public state: area, open, highlight and offset.
     pub state: PaletteState,
-    /// Per-instance overrides; defaults match the theme.
-    pub style: MenuStyle,
     /// The commands offered by the palette.
     pub commands: Vec<Command>,
     field: LineField,
-    #[serde(skip)]
     activated: Option<usize>,
-    #[serde(skip)]
     item_hits: Vec<Rect>,
 }
 
@@ -96,24 +91,15 @@ impl CommandPalette {
     pub fn new(commands: Vec<Command>) -> Self {
         Self {
             state: PaletteState {
-                area: Rect::new(0, 0, 0, 0),
-                focused: false,
                 open: false,
                 highlight: 0,
                 offset: 0,
             },
-            style: MenuStyle::default(),
             commands,
             field: LineField::new(),
             activated: None,
             item_hits: Vec::new(),
         }
-    }
-
-    /// Builder shorthand: replace the style.
-    pub fn with_style(mut self, style: MenuStyle) -> Self {
-        self.style = style;
-        self
     }
 
     /// Open the palette and reset the filter.
@@ -244,6 +230,8 @@ impl Default for CommandPalette {
     }
 }
 
+terminalui_core::view_kind!(CommandPalette => "command_palette");
+
 impl View for CommandPalette {
     fn as_any(&mut self) -> &mut dyn Any {
         self
@@ -251,10 +239,6 @@ impl View for CommandPalette {
 
     fn as_any_ref(&self) -> &dyn Any {
         self
-    }
-
-    fn kind(&self) -> &'static str {
-        "command_palette"
     }
 
     fn outline(&self) -> Option<String> {
@@ -274,9 +258,8 @@ impl View for CommandPalette {
         if area.width == 0 || area.height == 0 {
             return;
         }
-        self.state.area = area;
         let focused = cx.is_focused();
-        self.state.focused = self.state.open && focused;
+        let _focused = self.state.open && focused;
         if !self.state.open {
             self.item_hits.clear();
             return;
@@ -284,7 +267,16 @@ impl View for CommandPalette {
         dim(buf, area, theme);
         let panel = self.panel_rect(area);
         let chrome = Chrome {
-            background: Some(self.style.background.unwrap_or(theme.secondary)),
+            background: Some(
+                cx.resolved_styles()
+                    .iter()
+                    .rev()
+                    .find_map(|rule| match rule {
+                        terminalui_core::Style::OpenBackground(color) => Some(color.resolve(theme)),
+                        _ => None,
+                    })
+                    .unwrap_or(theme.secondary),
+            ),
             border: Some(super::chrome::Border::default()),
             radius: super::chrome::Radius::None,
             padding: Padding::default(),
@@ -297,7 +289,7 @@ impl View for CommandPalette {
         let list_height = inner.height.saturating_sub(2) as usize;
         let matches = self.matches();
         self.clamp_highlight();
-        let colors = row_colors(&self.style, theme);
+        let colors = row_colors(theme, cx);
         self.item_hits.clear();
         if matches.is_empty() {
             buf.set_string(
@@ -374,8 +366,8 @@ impl View for CommandPalette {
 
     fn handle_event(&mut self, event: &InputEvent, cx: &mut Context) -> Outcome {
         let focused = cx.is_focused();
-        self.state.focused = self.state.open && focused;
-        if !self.state.focused {
+        let _focused = self.state.open && focused;
+        if !cx.focused() {
             return Outcome::Ignored;
         }
         match event {
@@ -444,7 +436,7 @@ impl View for CommandPalette {
                         return self.activate_highlighted();
                     }
                 }
-                let panel = self.panel_rect(self.state.area);
+                let panel = self.panel_rect(cx.area());
                 if panel.contains(position) {
                     Outcome::Consumed
                 } else {
