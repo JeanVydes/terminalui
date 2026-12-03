@@ -182,3 +182,17 @@ fn outline_reports_selection_when_active() {
     let outline = tree.inspect_outline();
     assert!(outline.contains("selected=1"), "outline: {outline}");
 }
+
+#[test]
+fn a_shifted_letter_keeps_its_case() {
+    let mut tree = input_tree();
+    assert!(tree.focus("input"));
+    for (code, modifiers) in [
+        (KeyCode::Char('H'), KeyModifiers::SHIFT),
+        (KeyCode::Char('i'), KeyModifiers::NONE),
+        (KeyCode::Char('!'), KeyModifiers::SHIFT),
+    ] {
+        press(&mut tree, key_mod(code, modifiers));
+    }
+    assert_eq!(tree.find::<Input>("input").unwrap().state.value, "Hi!");
+}

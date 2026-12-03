@@ -293,7 +293,10 @@ fn apply_key(input: &mut Input, key: &KeyEvent) -> bool {
             true
         }
         KeyCode::Char(character) => {
-            if control {
+            // SHIFT is how the terminal spells a capital or a shifted symbol:
+            // the character already carries the case, so reading it as an
+            // unsupported modifier dropped every `A` and `!` typed.
+            if control || key.modifiers.contains(KeyModifiers::ALT) {
                 return false;
             }
             insert_str(input, &character.to_string());
