@@ -90,6 +90,7 @@ fn every_component_view_type_is_registered() {
         "console",
         "context_menu",
         "dialog",
+        "diff",
         "dropdown_menu",
         "expandable",
         "floating_box",

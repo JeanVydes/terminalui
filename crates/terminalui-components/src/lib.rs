@@ -64,6 +64,7 @@ pub mod commandpalette;
 pub mod console;
 pub mod contextmenu;
 pub mod dialog;
+pub mod diff;
 pub mod dropdown;
 pub mod expandable;
 pub mod floating;
