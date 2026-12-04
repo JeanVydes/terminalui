@@ -393,6 +393,14 @@ impl Console {
             .saturating_sub(self.visible_rows(self.wrap_width()))
     }
 
+    /// Output rows the collapsed window leaves out.
+    fn hidden_rows(&self) -> usize {
+        let width = self.wrap_width();
+        self.wrapped_lines(width)
+            .len()
+            .saturating_sub(self.visible_rows(width))
+    }
+
     fn clamp_offset(&self, offset: usize) -> usize {
         offset.min(self.max_offset())
     }
@@ -423,12 +431,43 @@ impl Console {
 
     fn header_slots(&self, inner: Rect, theme: &Theme) -> HeaderSlots {
         let (status_text, status_color) = self.status_label(theme);
-        let count_text = format!(
-            "{} lines · {}",
-            self.lines.len(),
-            if self.expanded { "all" } else { "recent" }
-        );
-        let marker_text = if self.output_visible { "[-]" } else { "[+]" };
+        let errors = self
+            .error_lines
+            .iter()
+            .filter(|is_error| **is_error)
+            .count();
+        let elapsed = self.state.elapsed.as_secs();
+        let timing = if self.is_running() && elapsed > 0 {
+            format!(" · {elapsed}s")
+        } else if !self.is_running() && self.state.elapsed.as_millis() >= 1_000 {
+            format!(
+                " · {}.{}s",
+                elapsed,
+                self.state.elapsed.subsec_millis() / 100
+            )
+        } else {
+            String::new()
+        };
+        let count_text = if errors > 0 {
+            format!(
+                "{errors} err · {} lines{timing} · {}",
+                self.lines.len(),
+                if self.expanded { "all" } else { "recent" }
+            )
+        } else {
+            format!(
+                "{} lines{timing} · {}",
+                self.lines.len(),
+                if self.expanded { "all" } else { "recent" }
+            )
+        };
+        let marker_text = if !self.output_visible {
+            "[+]"
+        } else if !self.expanded && self.hidden_rows() > 0 {
+            "[↕]"
+        } else {
+            "[-]"
+        };
         let gap = 1u16;
         let status_width = u16::try_from(status_text.chars().count()).unwrap_or(u16::MAX);
         let count_width = u16::try_from(count_text.chars().count()).unwrap_or(u16::MAX);
@@ -573,8 +612,15 @@ impl Console {
         if self.lines.is_empty() {
             let placeholder = if self.is_running() {
                 "waiting for output..."
-            } else {
+            } else if matches!(
+                self.status,
+                ConsoleStatus::Exited {
+                    code: Some(0) | None
+                }
+            ) {
                 "no output"
+            } else {
+                "no output; the command failed"
             };
             Self::paint_placeholder(area, buf, output, theme.secondary, placeholder);
             return;
@@ -743,7 +789,7 @@ impl View for Console {
             background: Some(theme.secondary),
             radius: Radius::Small,
             padding: Padding {
-                horizontal: 1,
+                horizontal: 2,
                 vertical: 0,
             },
             border_gradient: None,

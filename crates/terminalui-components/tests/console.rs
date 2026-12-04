@@ -155,16 +155,17 @@ fn long_output_wraps_to_the_rendered_width() {
     let line = "abcdefghijklmnopqrstuvwxyz";
     let console = Console::new("yes").set_lines(vec![line.to_string()]);
     let mut tree = Tree::new(node("shell", console));
-    let out = paint(&mut tree, Rect::new(0, 0, 12, 4));
+    // The box pads two cells on each side, so 18 columns leave 14 for text.
+    let out = paint(&mut tree, Rect::new(0, 0, 18, 4));
     let rows: Vec<&str> = out.lines().collect();
-    assert!(rows[1].contains("abcdefghij"), "got: {out}");
-    assert!(rows[2].contains("klmnopqrst"), "got: {out}");
-    assert!(rows[3].contains("uvwxyz"), "got: {out}");
+    assert!(rows[1].contains("abcdefghijklmn"), "got: {out}");
+    assert!(rows[2].contains("opqrstuvwxyz"), "got: {out}");
 }
 
 #[test]
 fn wrapped_height_counts_wrapped_rows() {
     let console = Console::new("yes").set_lines(vec!["abcdefghijklmnopqrstuvwxyz".into()]);
+    // One header row plus the wrapped output rows at each width.
     assert_eq!(console.wrapped_height(10), 4);
     assert_eq!(console.wrapped_height(26), 2);
 }
