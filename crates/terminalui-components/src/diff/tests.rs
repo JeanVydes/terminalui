@@ -214,3 +214,33 @@ fn the_model_round_trips_through_json() {
     let decoded: Diff = serde_json::from_str(&json).expect("decode");
     assert_eq!(decoded, diff);
 }
+
+#[test]
+fn the_header_keeps_each_count_in_its_color_and_the_title_after_them() {
+    use ratatui::buffer::Buffer;
+    use ratatui::layout::Rect;
+
+    use terminalui_core::theme::Theme;
+
+    let mut buffer = Buffer::empty(Rect::new(0, 0, 40, 1));
+    super::paint_header(
+        &mut buffer,
+        Rect::new(0, 0, 40, 1),
+        "src/main.rs",
+        (2, 12),
+        false,
+        ratatui::style::Color::Red,
+        ratatui::style::Color::Green,
+        ratatui::style::Color::Gray,
+    );
+    let row: String = (0..40).map(|x| buffer[(x, 0)].symbol()).collect();
+    assert!(row.starts_with("−2 +12  src/main.rs"), "{row}");
+    assert_eq!(buffer[(0, 0)].fg, ratatui::style::Color::Red);
+    assert_eq!(buffer[(3, 0)].fg, ratatui::style::Color::Green);
+    let title_at = row.find("src").expect("title");
+    assert_eq!(
+        buffer[(u16::try_from(title_at).unwrap(), 0)].fg,
+        ratatui::style::Color::Gray
+    );
+    let _ = Theme::default();
+}

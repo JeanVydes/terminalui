@@ -740,34 +740,32 @@ fn paint_header(
 ) {
     let (removed_count, added_count) = counts;
     let cut = if truncated { " · truncated" } else { "" };
-    let summary = format!("−{removed_count} +{added_count}{cut}  {title}");
-    buf.set_stringn(
-        area.x,
-        area.y,
-        &summary,
-        area.width as usize,
-        CellStyle::default().fg(gutter).add_modifier(Modifier::BOLD),
-    );
+    // The counts first, each in its own color, then the rest of the header:
+    // writing the whole summary in the gutter color and painting the counts
+    // over it left the title in the wrong color past the shorter count.
     let minus = format!("−{removed_count}");
-    buf.set_stringn(
-        area.x,
-        area.y,
-        &minus,
-        area.width as usize,
-        CellStyle::default()
-            .fg(removed)
-            .add_modifier(Modifier::BOLD),
-    );
-    let plus_at = area.x + (1 + removed_count.to_string().len() + 1) as u16;
     let plus = format!("+{added_count}");
-    if plus_at < area.right() {
+    let tail = format!("{cut}  {title}");
+    let bold = Modifier::BOLD;
+    let mut x = area.x;
+    for (text, color) in [
+        (minus.as_str(), removed),
+        (" ", gutter),
+        (plus.as_str(), added),
+        (tail.as_str(), gutter),
+    ] {
+        if x >= area.right() {
+            break;
+        }
+        let room = usize::from(area.right() - x);
         buf.set_stringn(
-            plus_at,
+            x,
             area.y,
-            &plus,
-            area.right().saturating_sub(plus_at) as usize,
-            CellStyle::default().fg(added).add_modifier(Modifier::BOLD),
+            text,
+            room,
+            CellStyle::default().fg(color).add_modifier(bold),
         );
+        x = x.saturating_add(u16::try_from(text.chars().count()).unwrap_or(u16::MAX));
     }
 }
 
