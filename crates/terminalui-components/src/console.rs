@@ -380,6 +380,10 @@ impl Console {
         } else {
             self.wrapped_lines(width).len()
         };
+        self.visible_count(total)
+    }
+
+    fn visible_count(&self, total: usize) -> usize {
         if self.expanded {
             total
         } else {
@@ -388,26 +392,22 @@ impl Console {
     }
 
     fn max_offset(&self) -> usize {
-        self.wrapped_lines(self.wrap_width())
-            .len()
-            .saturating_sub(self.visible_rows(self.wrap_width()))
+        let total = self.wrapped_lines(self.wrap_width()).len();
+        total.saturating_sub(self.visible_count(total))
     }
 
-    /// Output rows the collapsed window leaves out.
     fn hidden_rows(&self) -> usize {
-        let width = self.wrap_width();
-        self.wrapped_lines(width)
-            .len()
-            .saturating_sub(self.visible_rows(width))
+        self.max_offset()
     }
 
     fn clamp_offset(&self, offset: usize) -> usize {
         offset.min(self.max_offset())
     }
 
-    fn scroll_rows(&mut self, delta: isize) {
-        let next = self.state.offset as isize + delta;
-        self.state.offset = next.clamp(0, self.max_offset() as isize) as usize;
+    fn scroll_rows(&mut self, delta: isize) -> bool {
+        let old = self.state.offset;
+        self.state.offset = old.saturating_add_signed(delta).min(self.max_offset());
+        self.state.offset != old
     }
 
     fn status_label(&self, theme: &Theme) -> (String, Color) {
@@ -820,11 +820,22 @@ impl View for Console {
         self.paint_output(output_area, buf, theme, output_color);
     }
 
-    fn tick(&mut self, delta: std::time::Duration, _cx: &mut Context) {
+    fn tick(&mut self, delta: std::time::Duration, cx: &mut Context) {
         if self.is_running() {
+            let old_frame = self.state.frame;
+            let old_seconds = self.state.elapsed.as_secs();
             self.state.elapsed = self.state.elapsed.saturating_add(delta);
-            self.state.frame =
-                (self.state.elapsed.as_millis() / 80) as usize % SPINNER_FRAMES.len();
+            if let Some(timing) = terminalui_animations::Cadence::sample(
+                self.state.elapsed,
+                std::time::Duration::from_millis(80),
+            ) {
+                self.state.frame =
+                    usize::try_from(timing.steps % SPINNER_FRAMES.len() as u128).unwrap_or(0);
+                if self.state.frame != old_frame || old_seconds != self.state.elapsed.as_secs() {
+                    cx.request_redraw();
+                }
+                cx.wake_after(timing.next);
+            }
         }
     }
 
@@ -840,13 +851,20 @@ impl View for Console {
                     self.toggle_output_visible();
                     return Outcome::Consumed;
                 }
-                if mouse.kind == MouseEventKind::ScrollUp {
-                    self.scroll_rows(-3);
-                    return Outcome::Consumed;
-                }
-                if mouse.kind == MouseEventKind::ScrollDown {
-                    self.scroll_rows(3);
-                    return Outcome::Consumed;
+                if matches!(
+                    mouse.kind,
+                    MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
+                ) {
+                    let step = if mouse.kind == MouseEventKind::ScrollUp {
+                        -3
+                    } else {
+                        3
+                    };
+                    return if self.is_output_visible() && self.scroll_rows(step) {
+                        Outcome::Consumed
+                    } else {
+                        Outcome::Ignored
+                    };
                 }
             }
             return Outcome::Ignored;
@@ -868,11 +886,11 @@ impl View for Console {
                 Outcome::Consumed
             }
             KeyCode::PageUp => {
-                self.scroll_rows(-(self.max_visible as isize));
+                self.scroll_rows(-isize::try_from(self.max_visible).unwrap_or(isize::MAX));
                 Outcome::Consumed
             }
             KeyCode::PageDown => {
-                self.scroll_rows(self.max_visible as isize);
+                self.scroll_rows(isize::try_from(self.max_visible).unwrap_or(isize::MAX));
                 Outcome::Consumed
             }
             KeyCode::Home => {

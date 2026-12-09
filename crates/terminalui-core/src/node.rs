@@ -33,6 +33,8 @@ pub struct Node {
     /// visibility without unmounting their children.
     pub(crate) hidden: bool,
     pub(crate) paint: Option<(usize, usize)>,
+    paint_rank: usize,
+    pub(crate) paint_clip: ratatui::layout::Rect,
     /// Shared style rules for this node.
     pub styles: Styles,
     /// Common runtime state shared by all nodes.
@@ -125,13 +127,27 @@ impl Node {
             return;
         }
         self.paint = Some(cx.paint_mark());
+        self.paint_rank = cx.rank();
+        let parent_clip = cx.paint_clip;
+        self.paint_clip = parent_clip.unwrap_or(buffer.area).intersection(area);
+        cx.paint_clip = Some(self.paint_clip);
         self.state.area = area;
         let previous = cx.enter_node(&self.styles, &self.state.interaction, area);
         self.view.render(area, buffer, cx, theme);
         cx.leave_node(previous);
+        cx.paint_clip = parent_clip;
     }
 
     pub fn tick(&mut self, delta: std::time::Duration, cx: &mut crate::Context) {
+        if self.hidden {
+            return;
+        }
+        if let Some(frame) = cx.tick_frame {
+            if self.paint_clip.is_empty() || self.paint.is_none_or(|mark| mark.0 != frame) {
+                return;
+            }
+            cx.set_rank(self.paint_rank);
+        }
         let previous = cx.enter_node(&self.styles, &self.state.interaction, self.state.area);
         self.view.tick(delta, cx);
         cx.leave_node(previous);
@@ -207,6 +223,8 @@ impl<'de> Deserialize<'de> for Node {
             view,
             hidden: node.hidden,
             paint: None,
+            paint_rank: 0,
+            paint_clip: ratatui::layout::Rect::default(),
             styles: node.styles,
             state: node.state,
         })
@@ -223,6 +241,8 @@ pub fn node<V: crate::view::View + 'static>(id: impl Into<String>, view: V) -> N
         view: Box::new(view),
         hidden: false,
         paint: None,
+        paint_rank: 0,
+        paint_clip: ratatui::layout::Rect::default(),
         styles: Styles::default(),
         state: NodeState::default(),
     }

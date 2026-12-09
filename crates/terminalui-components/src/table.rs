@@ -499,7 +499,9 @@ impl View for Table {
                 MouseEventKind::ScrollUp => {
                     self.select(self.state.selected.saturating_sub(3), area)
                 }
-                MouseEventKind::ScrollDown => self.select(self.state.selected + 3, area),
+                MouseEventKind::ScrollDown => {
+                    self.select(self.state.selected.saturating_add(3), area)
+                }
                 MouseEventKind::Down(MouseButton::Left) => {
                     let hit = self
                         .hit_areas

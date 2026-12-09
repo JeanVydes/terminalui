@@ -46,6 +46,11 @@ impl Animation {
         self.duration
     }
 
+    /// Duration until the animation completes.
+    pub fn remaining(&self) -> Duration {
+        self.duration.saturating_sub(self.elapsed)
+    }
+
     /// Linear (un-eased) progress in `[0.0, 1.0]`.
     pub fn linear(&self) -> f64 {
         (self.elapsed.as_secs_f64() / self.duration.as_secs_f64()).clamp(0.0, 1.0)
@@ -66,7 +71,7 @@ impl Animation {
         if self.is_done() {
             return false;
         }
-        self.elapsed = (self.elapsed + delta).min(self.duration);
+        self.elapsed = self.elapsed.saturating_add(delta).min(self.duration);
         !self.is_done()
     }
 

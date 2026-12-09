@@ -259,3 +259,35 @@ fn enter_toggles_expansion() {
         .expect("console")
         .is_expanded());
 }
+
+#[test]
+fn wheel_bubbles_at_the_edge_of_a_real_scrollable_console() {
+    use crossterm::event::{KeyModifiers, MouseEvent, MouseEventKind};
+    let mut tree = single(node(
+        "output",
+        Console::new("status")
+            .set_lines(vec!["one".into(), "two".into(), "three".into()])
+            .with_max_visible(1),
+    ));
+    paint(&mut tree, Rect::new(0, 0, 40, 8));
+    let wheel = |kind| {
+        InputEvent::Mouse(MouseEvent {
+            kind,
+            column: 2,
+            row: 1,
+            modifiers: KeyModifiers::NONE,
+        })
+    };
+    assert_eq!(
+        tree.handle_event_at(&wheel(MouseEventKind::ScrollUp)),
+        Outcome::Ignored
+    );
+    assert_eq!(
+        tree.handle_event_at(&wheel(MouseEventKind::ScrollDown)),
+        Outcome::Consumed
+    );
+    assert_eq!(
+        tree.handle_event_at(&wheel(MouseEventKind::ScrollDown)),
+        Outcome::Ignored
+    );
+}

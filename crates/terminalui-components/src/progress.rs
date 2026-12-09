@@ -101,11 +101,43 @@ impl Progress {
     fn sweep_window(&self, width: u16, interval_ms: u64) -> (u16, u16) {
         let interval = interval_ms as u128;
         let phase = (self.state.elapsed.as_millis() / interval.max(1)) % (width as u128 + 8);
-        let center = phase as u16;
+        let center = u16::try_from(phase).unwrap_or(u16::MAX);
         let half = (width / 6).max(1);
         let start = center.saturating_sub(half);
-        let end = (center + half).min(width);
-        (start, end)
+        let end = center.saturating_add(half).min(width);
+        if start >= end {
+            (0, 0)
+        } else {
+            (start, end)
+        }
+    }
+
+    fn interval_ms(rules: &[&terminalui_core::Style]) -> u64 {
+        rules
+            .iter()
+            .rev()
+            .find_map(|rule| match rule {
+                terminalui_core::Style::IntervalMilliseconds(value) => Some((*value).max(1) as u64),
+                _ => None,
+            })
+            .unwrap_or(60)
+    }
+    fn appearance(&self, value: f64, width: u16) -> (u16, Option<&'static str>) {
+        let slots = value * f64::from(width);
+        if self.presentation == RenderStyle::Native {
+            return (slots.round() as u16, None);
+        }
+        let full = slots.floor() as u16;
+        let fraction = slots.fract() as f32;
+        if fraction <= 0.0 {
+            return (full, None);
+        }
+        let edge = self.presentation.shade(fraction, &self.tuning);
+        if edge == self.presentation.shade(1.0, &self.tuning) {
+            (full.saturating_add(1), None)
+        } else {
+            (full, Some(edge))
+        }
     }
 
     fn children_width(&self) -> u16 {
@@ -113,11 +145,11 @@ impl Progress {
             .children
             .iter()
             .filter_map(|child| child.view.measure().map(|(width, _)| width))
-            .sum();
+            .fold(0u16, u16::saturating_add);
         if self.children.is_empty() {
             0
         } else {
-            measured + 2
+            measured.saturating_add(2)
         }
     }
 }
@@ -168,14 +200,7 @@ impl View for Progress {
                 _ => None,
             })
             .unwrap_or(theme.muted);
-        let interval_ms = rules
-            .iter()
-            .rev()
-            .find_map(|rule| match rule {
-                terminalui_core::Style::IntervalMilliseconds(value) => Some((*value).max(1) as u64),
-                _ => None,
-            })
-            .unwrap_or(60);
+        let interval_ms = Self::interval_ms(&rules);
         let full = self.presentation.filled();
         let empty = self.presentation.empty();
         let shaded = self.presentation != RenderStyle::Native;
@@ -202,10 +227,10 @@ impl View for Progress {
             return;
         }
         let filled = (self.state.value * bar_width as f64).round() as u16;
+        let (start, end) = self.sweep_window(bar_width, interval_ms);
         for offset in 0..bar_width {
             let x = bar_x + offset;
             let is_filled = if self.indeterminate {
-                let (start, end) = self.sweep_window(bar_width, interval_ms);
                 offset >= start && offset < end
             } else {
                 offset < filled
@@ -243,13 +268,40 @@ impl View for Progress {
     }
 
     fn tick(&mut self, delta: Duration, cx: &mut Context) {
-        self.state.elapsed += delta;
+        let width = cx.area().width.saturating_sub(self.children_width());
+        let interval = Self::interval_ms(&cx.resolved_styles());
+        let before = self.sweep_window(width, interval);
+        let old = self.state.value;
+        if self.indeterminate {
+            self.state.elapsed = self.state.elapsed.saturating_add(delta);
+        }
         let target = self.value.clamp(0.0, 1.0);
         if (self.state.value - target).abs() > 0.0001 {
             let easing = 0.18;
-            self.state.value += (target - self.state.value) * easing;
+            if !delta.is_zero() {
+                self.state.value += (target - self.state.value) * easing;
+            }
         } else {
             self.state.value = target;
+        }
+        if width > 0 && self.indeterminate {
+            if before != self.sweep_window(width, interval) {
+                cx.request_redraw();
+            }
+            if let Some(timing) = terminalui_animations::Cadence::sample(
+                self.state.elapsed,
+                Duration::from_millis(interval),
+            ) {
+                cx.wake_after(timing.next);
+            }
+        } else if width > 0 {
+            let visible = self.appearance(old, width) != self.appearance(self.state.value, width);
+            if visible {
+                cx.request_redraw();
+            }
+            if self.state.value != target {
+                cx.wake_after(Duration::from_millis(16));
+            }
         }
         for child in &mut self.children {
             child.tick(delta, cx);

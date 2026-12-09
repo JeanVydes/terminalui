@@ -70,3 +70,5 @@ Requires Rust 1.94 or newer.
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+See [input routing and idle rendering](docs/frame-demand.md) for clipped pointer events, geometry diagnostics and the host event-loop contract.

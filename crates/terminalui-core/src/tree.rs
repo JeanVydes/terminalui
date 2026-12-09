@@ -1,8 +1,10 @@
 //! The root of a rendered view tree.
 
 mod focus;
+mod layout_report;
 mod pointer;
 use focus::*;
+pub use layout_report::{LayoutNode, LayoutPresence};
 pub use pointer::PointerHit;
 use std::time::Duration;
 
@@ -70,6 +72,18 @@ impl Tree {
     pub fn tick(&mut self, delta: Duration) {
         let mut cx = Context::new(self.focus_index());
         self.root.tick(delta, &mut cx);
+    }
+
+    /// Tick views from the last layout and collect their redraw requests and deadlines.
+    /// Call once with zero elapsed time after rendering to discover the first deadline.
+    /// Custom timers opt in via [`Context::request_redraw`] and [`Context::wake_after`].
+    /// Host-driven data, focus, theme and resize changes still invalidate the screen externally.
+    #[must_use]
+    pub fn tick_report(&mut self, delta: Duration) -> crate::TickReport {
+        let mut cx = Context::new(self.focus_index());
+        cx.tick_frame = Some(self.frame);
+        self.root.tick(delta, &mut cx);
+        cx.report
     }
 
     /// Ids of focusable views in preorder.

@@ -88,7 +88,9 @@ pub use styles::{
 };
 pub use text::{clip, Text, TextStyle};
 pub use theme::Theme;
-pub use tree::{PointerHit, Tree};
+mod tick_report;
+pub use tick_report::TickReport;
+pub use tree::{LayoutNode, LayoutPresence, PointerHit, Tree};
 pub use view::View;
 pub use view_json::{decode_view, registered_kinds, ViewJson, ViewRegistration};
 

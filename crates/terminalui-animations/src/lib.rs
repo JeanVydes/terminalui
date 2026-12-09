@@ -40,6 +40,8 @@
 //! );
 //! ```
 
+mod cadence;
+pub use cadence::Cadence;
 pub mod animation;
 pub mod easing;
 pub mod effects;

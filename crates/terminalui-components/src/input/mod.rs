@@ -295,7 +295,20 @@ impl View for Input {
     fn tick(&mut self, delta: Duration, cx: &mut Context) {
         let focused = cx.is_focused();
         let caret = Caret::resolve(cx);
+        let before = caret.visibility(&self.blink, self.blink_on);
         edit::tick_blink(self, delta, focused, &caret);
+        if focused && caret.opacity > 0.0 {
+            if before != caret.visibility(&self.blink, self.blink_on) {
+                cx.request_redraw();
+            }
+            match caret.mode {
+                CursorMode::Off => {}
+                CursorMode::Blink => cx.wake_after(self.blink.remaining()),
+                CursorMode::Pulse => {
+                    cx.wake_after(self.blink.remaining().min(Duration::from_millis(16)))
+                }
+            }
+        }
     }
 
     fn focusable(&self) -> bool {

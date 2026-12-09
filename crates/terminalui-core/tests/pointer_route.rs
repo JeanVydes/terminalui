@@ -102,6 +102,13 @@ fn wheel_reaches_deepest_clipped_target_then_stops_at_consuming_ancestor() {
     assert!(t.hit_test(3, 1).is_none());
     assert!(t.focus("leaf"));
     draw(&mut t);
+    let mut zero = None;
+    t.visit_layout(|n| {
+        if n.id == "zero" {
+            zero = Some(n.presence)
+        }
+    });
+    assert_eq!(zero, Some(terminalui_core::LayoutPresence::Clipped));
     let hit = t.hit_test(3, 1).unwrap();
     assert_eq!(
         (hit.id, hit.bounds, hit.path),

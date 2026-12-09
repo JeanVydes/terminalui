@@ -157,7 +157,14 @@ impl View for Toast {
     }
 
     fn tick(&mut self, delta: Duration, cx: &mut Context) {
-        self.state.elapsed += delta;
+        let expired = self.expired();
+        self.state.elapsed = self.state.elapsed.saturating_add(delta);
+        if expired != self.expired() {
+            cx.request_redraw();
+        }
+        if !self.expired() {
+            cx.wake_after(self.ttl.saturating_sub(self.state.elapsed));
+        }
         self.floating.tick(delta, cx);
     }
 }

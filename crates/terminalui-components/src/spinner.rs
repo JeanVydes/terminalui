@@ -139,7 +139,7 @@ impl View for Spinner {
     }
 
     fn tick(&mut self, delta: Duration, cx: &mut Context) {
-        self.state.elapsed += delta;
+        self.state.elapsed = self.state.elapsed.saturating_add(delta);
         let interval_ms = cx
             .resolved_styles()
             .iter()
@@ -150,11 +150,19 @@ impl View for Spinner {
             })
             .unwrap_or(90);
         let interval = Duration::from_millis(interval_ms);
-        let mut guard = 0usize;
-        while self.state.elapsed >= interval && guard < 2048 {
-            self.state.elapsed -= interval;
-            self.state.frame = (self.state.frame + 1) % self.presentation.frames().len().max(1);
-            guard += 1;
+        let frames = self.presentation.frames();
+        let previous = frames.get(self.state.frame);
+        if let Some(timing) = terminalui_animations::Cadence::sample(self.state.elapsed, interval) {
+            self.state.elapsed = timing.remainder;
+            let count = frames.len().max(1);
+            let advances = usize::try_from(timing.steps % count as u128).unwrap_or(0);
+            self.state.frame = (self.state.frame % count).saturating_add(advances) % count;
+            if previous != frames.get(self.state.frame) {
+                cx.request_redraw();
+            }
+            if frames.len() > 1 {
+                cx.wake_after(timing.next);
+            }
         }
         for child in &mut self.children {
             child.tick(delta, cx);

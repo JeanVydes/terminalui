@@ -284,7 +284,11 @@ impl CandleChart {
     fn scroll(&mut self, delta: i32) -> Outcome {
         let max = self.series.len().saturating_sub(1);
         let previous = self.state.scroll_back;
-        let next = (self.state.scroll_back as i32 + delta).clamp(0, max as i32) as usize;
+        let next = self
+            .state
+            .scroll_back
+            .saturating_add_signed(delta as isize)
+            .min(max);
         if next == previous {
             return Outcome::Ignored;
         }

@@ -9,7 +9,10 @@ pub struct Context {
     focus_index: Option<usize>,
     counter: usize,
     frame: usize,
+    pub(crate) paint_clip: Option<Rect>,
     order: usize,
+    pub(crate) tick_frame: Option<usize>,
+    pub(crate) report: crate::TickReport,
     current_focus: bool,
     area: Rect,
     styles: Styles,
@@ -22,7 +25,10 @@ impl Context {
             focus_index,
             counter: 0,
             frame: 0,
+            paint_clip: None,
             order: 0,
+            tick_frame: None,
+            report: crate::TickReport::default(),
             current_focus: false,
             area: Rect::default(),
             styles: Styles::default(),
@@ -40,6 +46,24 @@ impl Context {
     pub(crate) fn paint_mark(&mut self) -> (usize, usize) {
         self.order = self.order.saturating_add(1);
         (self.frame, self.order)
+    }
+
+    /// Mark visible time-driven state as changed. No drawing occurs inside the tick.
+    pub fn request_redraw(&mut self) {
+        self.report.redraw = true;
+    }
+
+    /// Ask the host to tick again no later than this delay. Earlier requests win.
+    pub fn wake_after(&mut self, delay: std::time::Duration) {
+        self.report.wake_after = Some(
+            self.report
+                .wake_after
+                .map_or(delay, |prior| prior.min(delay)),
+        );
+    }
+
+    pub(crate) fn rank(&self) -> usize {
+        self.counter
     }
 
     pub(crate) fn set_rank(&mut self, rank: usize) {
