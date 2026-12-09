@@ -4,6 +4,9 @@
 //! anything else whose content does not fit its viewport. The style of the
 //! scrollbar (visible/hidden, colors, glyphs, radius) is shared too.
 
+mod rail;
+pub use rail::ScrollRail;
+
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Style as RatatuiStyle};
@@ -25,8 +28,8 @@ pub fn clamp_view(selected: usize, offset: usize, body: usize, total: usize) -> 
     }
     let offset = if selected < offset {
         selected
-    } else if selected >= offset + body {
-        selected + 1 - body
+    } else if selected.saturating_sub(offset) >= body {
+        selected.saturating_sub(body.saturating_sub(1))
     } else {
         offset
     }
@@ -158,12 +161,27 @@ impl Scroll {
     /// candles), rendered onto a `track`-cell rail. The thumb size and
     /// position stay proportional to `window / total`.
     pub fn scaled(track: usize, offset: usize, window: usize, total: usize) -> Self {
-        let track = track.max(1);
-        let window = window.max(1);
-        let scaled_total = total.max(window) * track / window;
-        let mut scroll = Self::new(track, scaled_total.max(track));
-        scroll.offset = offset.min(total.saturating_sub(window)) * track / window;
+        let track = track.min(usize::from(u16::MAX));
+        if track == 0 || window == 0 {
+            return Self::default();
+        }
+        let expanded = (total.max(window) as u128) * (track as u128) / (window as u128);
+        let min_total = track.saturating_add(usize::from(total > window));
+        let mut scroll = Self::new(
+            track,
+            usize::try_from(expanded)
+                .unwrap_or(usize::MAX)
+                .max(min_total),
+        );
+        let max = total.saturating_sub(window);
+        scroll.offset = rail::ratio(scroll.max_offset(), offset.min(max), max);
         scroll
+    }
+
+    /// Project this logical window directly onto a physical track.
+    #[must_use]
+    pub fn rail(self, track_height: u16) -> ScrollRail {
+        ScrollRail::new(self, track_height)
     }
 
     /// Builder shorthand: set the offset; clamps to the max offset afterwards.
@@ -189,21 +207,8 @@ impl Scroll {
 
     /// Thumb height and offset in cells, for drawing the scrollbar.
     pub fn thumb(&self) -> (u16, u16) {
-        if self.viewport == 0 {
-            return (0, 0);
-        }
-        let height = self.viewport as u16;
-        if self.total <= self.viewport {
-            return (0, height);
-        }
-        let size = ((self.viewport * self.viewport) / self.total).max(1) as u16;
-        let track = height.saturating_sub(size);
-        let top = if self.max_offset() == 0 {
-            0
-        } else {
-            ((self.offset as u64 * track as u64) / self.max_offset() as u64) as u16
-        };
-        (top, size)
+        self.rail(u16::try_from(self.viewport).unwrap_or(u16::MAX))
+            .thumb()
     }
 }
 
@@ -218,26 +223,31 @@ pub fn render_scrollbar(
 ) {
     let track = style.track_color.unwrap_or(theme.muted);
     let thumb = style.thumb_color.unwrap_or(theme.accent);
-    if !should_draw(style, scroll.total, scroll.viewport) || area.height == 0 {
+    if !should_draw(style, scroll.total, scroll.viewport) || area.is_empty() {
         return;
     }
-    let x = area.x + area.width.saturating_sub(1);
+    let x = area.right().saturating_sub(1);
+    let visible = area.intersection(buf.area);
+    if visible.is_empty() || x < visible.x || x >= visible.right() {
+        return;
+    }
     let glyphs = style.presentation.scrollbar();
-    for y in area.y..area.y + area.height {
+    for y in visible.y..visible.bottom() {
         buf.set_string(x, y, glyphs.track, RatatuiStyle::default().fg(track));
     }
-    let (top, size) = scroll.thumb();
+    let (top, size) = scroll.rail(area.height).thumb();
     for offset in 0..size {
         let glyph = match style.radius {
             Radius::Small if size >= 3 && offset == 0 => glyphs.cap_top,
             Radius::Small if size >= 3 && offset == size - 1 => glyphs.cap_bottom,
             _ => glyphs.thumb,
         };
-        buf.set_string(
-            x,
-            area.y + top + offset,
-            glyph,
-            RatatuiStyle::default().fg(thumb),
-        );
+        let Some(y) = area.y.checked_add(top).and_then(|y| y.checked_add(offset)) else {
+            break;
+        };
+        if y < visible.y || y >= visible.bottom() {
+            continue;
+        }
+        buf.set_string(x, y, glyph, RatatuiStyle::default().fg(thumb));
     }
 }
