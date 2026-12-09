@@ -8,6 +8,8 @@ use crate::styles::{InteractionState, Styles};
 pub struct Context {
     focus_index: Option<usize>,
     counter: usize,
+    frame: usize,
+    order: usize,
     current_focus: bool,
     area: Rect,
     styles: Styles,
@@ -19,11 +21,29 @@ impl Context {
         Self {
             focus_index,
             counter: 0,
+            frame: 0,
+            order: 0,
             current_focus: false,
             area: Rect::default(),
             styles: Styles::default(),
             interaction: Vec::new(),
         }
+    }
+
+    pub(crate) fn start_layout(&mut self) -> usize {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(1);
+        self.frame = NEXT.fetch_add(1, Ordering::Relaxed);
+        self.frame
+    }
+
+    pub(crate) fn paint_mark(&mut self) -> (usize, usize) {
+        self.order = self.order.saturating_add(1);
+        (self.frame, self.order)
+    }
+
+    pub(crate) fn set_rank(&mut self, rank: usize) {
+        self.counter = rank;
     }
 
     /// Registers this view as the next focusable item and computes whether it owns focus.

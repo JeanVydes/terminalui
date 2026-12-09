@@ -88,7 +88,7 @@ pub use styles::{
 };
 pub use text::{clip, Text, TextStyle};
 pub use theme::Theme;
-pub use tree::Tree;
+pub use tree::{PointerHit, Tree};
 pub use view::View;
 pub use view_json::{decode_view, registered_kinds, ViewJson, ViewRegistration};
 

@@ -32,6 +32,7 @@ pub struct Node {
     /// events, no focus slot and no ticks. Containers set this to model
     /// visibility without unmounting their children.
     pub(crate) hidden: bool,
+    pub(crate) paint: Option<(usize, usize)>,
     /// Shared style rules for this node.
     pub styles: Styles,
     /// Common runtime state shared by all nodes.
@@ -120,6 +121,10 @@ impl Node {
         cx: &mut crate::Context,
         theme: &crate::Theme,
     ) {
+        if self.hidden {
+            return;
+        }
+        self.paint = Some(cx.paint_mark());
         self.state.area = area;
         let previous = cx.enter_node(&self.styles, &self.state.interaction, area);
         self.view.render(area, buffer, cx, theme);
@@ -137,7 +142,7 @@ impl Node {
         event: &crate::InputEvent,
         cx: &mut crate::Context,
     ) -> crate::Outcome {
-        if self.blocks_interaction() {
+        if self.hidden || self.blocks_interaction() {
             return crate::Outcome::Ignored;
         }
         let previous = cx.enter_node(&self.styles, &self.state.interaction, self.state.area);
@@ -201,6 +206,7 @@ impl<'de> Deserialize<'de> for Node {
             id: node.id,
             view,
             hidden: node.hidden,
+            paint: None,
             styles: node.styles,
             state: node.state,
         })
@@ -216,6 +222,7 @@ pub fn node<V: crate::view::View + 'static>(id: impl Into<String>, view: V) -> N
         id: id.into(),
         view: Box::new(view),
         hidden: false,
+        paint: None,
         styles: Styles::default(),
         state: NodeState::default(),
     }
